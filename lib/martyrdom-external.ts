@@ -8,7 +8,7 @@
  *   promoteToCase(externalId, reviewerUid)    — 외부 자료 → martyrdom_cases 승급 + RAG 색인
  *
  * 의존:
- *   - lib/ai-gemini.ts callGeminiWithSearch (googleSearchRetrieval tool)
+ *   - lib/ai-gemini.ts callGeminiWithSearch (googleSearch tool — 2026-12-03 googleSearchRetrieval 에서 교체)
  *   - lib/ai-embedding.ts embedText
  *   - 네이버 검색은 fetch 직접 호출 (날짜 필터·1주 제한 없는 변형)
  *

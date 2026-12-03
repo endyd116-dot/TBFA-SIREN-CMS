@@ -68,6 +68,38 @@ function buildFallbackChain(mode: "pro" | "flash"): string[] {
   return chain.length ? chain : [mode === "pro" ? PRO_MODEL : EFFECTIVE_FLASH];
 }
 
+/* ★ 2026-12-03 — 간단(flash) 모드 «생각 끄기» 사다리 + 400 은 다음 모델로.
+ *   9-11 체인 교체로 LOW 헤드가 gemini-3.5-flash-lite 가 된 뒤, 이 모델이 `thinkingBudget: 0` 이 붙은 요청을
+ *   400 INVALID_ARGUMENT(«Request contains an invalid argument.»)로 거절했다. 그런데 400 은 «재시도 불가»로 보고
+ *   체인을 그 자리에서 끊었다 ⇒ **간단 모드 호출 전부가 조용히 실패**했다
+ *   (딥릴리프 자료 분류·아침 브리핑·작업 위험도 보정·근태 AI 요약 … — 라이브 기록 11-26~12-03 매일 확인,
+ *    함수 기록은 7일만 남아 시작일은 못 봄. 폴백 문구가 있는 기능은 실패가 겉으로 안 드러났다).
+ *   ⇒ ① 같은 모델에 «생각 끄는 방식»을 차례로 보낸다:
+ *        budget0(thinkingBudget 0 — 2.5 계열) → levelMinimal(thinkingLevel "minimal" — 3 계열) → none(설정 없음·모델 기본)
+ *      앞 방식이 400 이고 뒤 방식이 통하면, 그 거절을 이 인스턴스가 살아 있는 동안 기억해 그 모델엔 다시 안 보낸다.
+ *      (minimal·설정 없음은 사고가 출력 한도를 먹을 수 있어 한도 바닥 2048 — pro 와 같은 규칙.)
+ *   ② 세 방식이 다 400 이면 사고 설정 탓이 아니다 → 체인의 다음 모델로 간다(400 = «이 모델이 이 요청을 못 받는다»).
+ *      단 API 키 오류(400 API_KEY_INVALID)는 어느 모델이든 같으니 바로 멈춘다. */
+type ThinkingShape = "budget0" | "levelMinimal" | "none";
+const FLASH_THINKING_LADDER: ThinkingShape[] = ["budget0", "levelMinimal", "none"];
+const rejectedThinking = new Map<string, Set<ThinkingShape>>();
+
+/** 이 모델이 요청 모양을 못 받는 400 인가 (API 키 오류는 제외 — 모델을 바꿔도 같다) */
+function isBadRequest(err: string): boolean {
+  return /^400\b/.test(err) && !/API[_ ]?key/i.test(err);
+}
+
+/** 답 글자 = 첫 후보의 text 조각을 모두 이은 것(사고 조각 제외).
+ *  ★ 2026-12-03: 예전엔 첫 조각만 읽었다 — 검색 근거 응답·사고 모델 응답은 조각이 여럿이라 비거나 잘릴 수 있다. */
+function joinAnswerText(data: any): string {
+  const parts: any[] = data?.candidates?.[0]?.content?.parts || [];
+  const joined = parts
+    .filter((p: any) => p && typeof p.text === "string" && !p.thought)
+    .map((p: any) => p.text)
+    .join("");
+  return joined || data?.candidates?.[0]?.output || "";
+}
+
 /* B-9: 인라인 파일 정의 */
 export interface InlineFile {
   data: string;        // base64 (data: prefix 없이)
@@ -124,7 +156,8 @@ interface GeminiResult {
 async function callSingleModel(
   modelName: string,
   prompt: string,
-  opts: GeminiOptions
+  opts: GeminiOptions,
+  thinking?: ThinkingShape
 ): Promise<GeminiResult> {
   if (!GEMINI_API_KEY) {
     return { ok: false, error: "GEMINI_API_KEY not configured" };
@@ -174,16 +207,22 @@ async function callSingleModel(
   parts.push({ text: prompt });
 
   const _mode = opts.mode ?? "flash";
+  /* 사고 설정 — flash=사다리 단계(기본 budget0 = 사고 끄기·빠름·저비용), pro=모델 기본(사고 ON·정확).
+     ★ 2026-12-03: 모델마다 받는 방식이 달라 단계로 나눴다(위 FLASH_THINKING_LADDER 주석). */
+  const shape: ThinkingShape = _mode === "flash" ? (thinking ?? "budget0") : "none";
+  const thinkingConfig =
+    shape === "budget0" ? { thinkingBudget: 0 }
+    : shape === "levelMinimal" ? { thinkingLevel: "minimal" }
+    : null;
   const body: any = {
     contents: [{ role: "user", parts }],
     generationConfig: {
       temperature: opts.temperature ?? 0.7,
-      /* 적정 수준. pro=thinking ON이라 사고+답변 위해 최소 2048 확보(안 그러면 답변 잘림). */
-      maxOutputTokens: _mode === "pro" ? Math.max(opts.maxOutputTokens ?? 2000, 2048) : (opts.maxOutputTokens ?? 2000),
+      /* 적정 수준. 사고가 켜질 수 있으면(budget0 외 — pro 포함) 사고+답변 위해 최소 2048 확보(안 그러면 답변 잘림). */
+      maxOutputTokens: shape !== "budget0" ? Math.max(opts.maxOutputTokens ?? 2000, 2048) : (opts.maxOutputTokens ?? 2000),
       topP: 0.95,
       topK: 40,
-      /* flash=사고 끄기(thinkingBudget 0·빠름·저비용). pro=모델 기본(사고 ON·정확). */
-      ...(_mode === "flash" ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+      ...(thinkingConfig ? { thinkingConfig } : {}),
     },
   };
 
@@ -225,10 +264,7 @@ async function callSingleModel(
     }
 
     const data: any = await res.json();
-    const text =
-      data?.candidates?.[0]?.content?.parts?.[0]?.text ||
-      data?.candidates?.[0]?.output ||
-      "";
+    const text = joinAnswerText(data);
 
     if (!text) {
       return { ok: false, error: "빈 응답", modelUsed: modelName };
@@ -250,6 +286,31 @@ async function callSingleModel(
       modelUsed: modelName,
     };
   }
+}
+
+/** 간단(flash) 모드 — 한 모델에 사고 설정 사다리를 적용해 부른다(★ 2026-12-03 FLASH_THINKING_LADDER 주석).
+ *  사고 설정과 무관한 실패(503·429·시간 초과·키 오류)는 바로 돌려줘 체인이 판단하게 한다. */
+async function callFlashModel(model: string, prompt: string, opts: GeminiOptions): Promise<GeminiResult> {
+  const known = rejectedThinking.get(model);
+  const shapes = FLASH_THINKING_LADDER.filter((s) => !known || !known.has(s));
+  if (!shapes.length) shapes.push("none");
+  const refused: ThinkingShape[] = [];
+  let last: GeminiResult = { ok: false, error: "시도 없음", modelUsed: model };
+  for (const shape of shapes) {
+    last = await callSingleModel(model, prompt, opts, shape);
+    if (last.ok) {
+      if (refused.length) {
+        const set = known || new Set<ThinkingShape>();
+        refused.forEach((s) => set.add(s));
+        rejectedThinking.set(model, set);
+        console.info(`[Gemini-flash] ${model} 사고 설정 ${refused.join("·")} 거절 → ${shape} 로 성공 (이 인스턴스 동안 기억)`);
+      }
+      return last;
+    }
+    if (!isBadRequest(last.error || "")) return last;
+    refused.push(shape);
+  }
+  return last;
 }
 
 export async function callGemini(
@@ -292,7 +353,10 @@ export async function callGemini(
   const callStart = Date.now();
   for (let i = 0; i < chain.length; i++) {
     const model = chain[i];
-    const result = await callSingleModel(model, prompt, opts);
+    /* ★ 2026-12-03: flash 는 모델마다 사고 설정 사다리를 탄다(FLASH_THINKING_LADDER 주석) */
+    const result = mode === "flash"
+      ? await callFlashModel(model, prompt, opts)
+      : await callSingleModel(model, prompt, opts);
 
     if (result.ok) {
       if (i > 0) {
@@ -329,7 +393,9 @@ export async function callGemini(
       lastError.includes("timed out") ||
       lastError.includes("abort") ||
       lastError.includes("Abort") ||
-      lastError.includes("network");
+      lastError.includes("network") ||
+      /* ★ 2026-12-03: 400 도 다음 모델로 — 모델마다 받는 요청 모양이 다르다(API 키 오류는 제외) */
+      isBadRequest(lastError);
 
     if (!isRetryable) break;
   }
@@ -496,7 +562,7 @@ export async function pingGemini(): Promise<boolean> {
 
 /* =========================================================
    R43 (2026-05-29): Gemini Search Grounding 신규 래퍼
-   - tools: [{ googleSearchRetrieval: {} }] 활성화
+   - tools: [{ googleSearch: {} }] 활성화 (2026-12-03 googleSearchRetrieval 에서 교체)
    - 응답 candidates[0].groundingMetadata.groundingChunks에서 출처 URL 추출
    - 기존 callGemini 미수정 (외부 검색 전용 신설)
    - featureKey 'martyrdom_ai_external' 표준 사용 (토글·월cap·surge·로깅)
@@ -539,7 +605,9 @@ export async function callGeminiWithSearch(
 
   const body: any = {
     contents: [{ role: "user", parts: [{ text: prompt }] }],
-    tools: [{ googleSearchRetrieval: {} }],
+    /* ★ 2026-12-03: googleSearchRetrieval → googleSearch. 새 모델이 옛 도구를 400 으로 거절
+       («google_search_retrieval is not supported. Please use google_search tool instead.» — 딥릴리프 외부 자료 격주 수집 실패). */
+    tools: [{ googleSearch: {} }],
     generationConfig: {
       temperature: opts.temperature ?? 0.4,
       maxOutputTokens: opts.maxOutputTokens ?? 2000,
@@ -566,10 +634,7 @@ export async function callGeminiWithSearch(
     }
 
     const data: any = await res.json();
-    const text =
-      data?.candidates?.[0]?.content?.parts?.[0]?.text ||
-      data?.candidates?.[0]?.output ||
-      "";
+    const text = joinAnswerText(data);
 
     /* 출처 추출 — groundingMetadata.groundingChunks[].web.{uri,title} */
     const citations: GeminiCitation[] = [];

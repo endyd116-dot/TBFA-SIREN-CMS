@@ -8,7 +8,7 @@
 //  - key는 중복 가져오기 방지용(이미 DB에 있으면 스킵).
 //  - APP_VERSION은 열린 탭의 '새 버전 새로고침 안내' 감지에 사용(/api/app-version).
 
-export const APP_VERSION = "2026-11-19.3";
+export const APP_VERSION = "2026-12-03.1";
 
 export interface ReleaseDraftSeed {
   key: string;                                  // 고유 키 (중복 방지)
@@ -17,6 +17,15 @@ export interface ReleaseDraftSeed {
 }
 
 export const PENDING_DRAFTS: ReleaseDraftSeed[] = [
+  {
+    key: "2026-12-03-ai-flash-restore",
+    title: "[AI] 빠른 AI 작업이 다시 작동합니다 — 딥릴리프 자료 분류·골든타임 제언·아침 브리핑",
+    items: [
+      { text: "새 AI 모델이 예전 요청 설정 하나를 받지 않아, 빠른 AI 작업(딥릴리프 자료 분류·골든타임 제언·준비도, 매일 아침 브리핑, 작업 지연 위험 보정, 근태 AI 일일 요약)이 실패하고 있었습니다. 모델이 받는 방식으로 자동으로 바꿔 보내고, 한 모델이 거절하면 다음 모델로 넘어가도록 고쳤습니다" },
+      { text: "딥릴리프 › 자료에서 «분류 실패: AI 호출 실패: 400»으로 남은 자료는 줄 끝 [재처리]를 누르면 다시 분류됩니다. 녹음은 이미 글로 바뀌어 저장돼 있어 다시 올릴 필요가 없습니다", link: "/cms-tbfa.html#martyrdom" },
+      { text: "딥릴리프 외부 자료 자동 수집(격주)도 바뀐 구글 검색 방식에 맞춰 다시 작동합니다" },
+    ],
+  },
   {
     key: "2026-11-19-ad-offline",
     title: "[홈페이지] 화면이 못 보는 회비 완료도 광고 성과로 — 계좌이체·효성·정기 자동 결제",
