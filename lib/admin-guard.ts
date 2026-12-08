@@ -32,6 +32,8 @@ const PATH_FEATURE: Record<string, string> = {
   "/api/admin-memorial-timeline": "cms_memorial",
   "/api/admin-memorial-bgm-upload": "cms_memorial",
   "/api/admin-memorial-reports": "cms_memorial",   // ★ 2026-11-16 추모관 제보·신청
+  /* ★ 2026-12-08 유가족 대리 위임 계약 — 통합 CMS 딥릴리프 메뉴와 같은 권한 키(MENU_PERM martyrdom) */
+  "/api/admin-martyrdom-mandates": "martyrdom_external_review",
   "/api/admin-family-stories": "cms_family_stories",
   "/api/admin-family-story-ai": "cms_family_stories",
   "/api/admin/receipt-settings": "receipt_config",

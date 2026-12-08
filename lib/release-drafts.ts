@@ -8,7 +8,7 @@
 //  - key는 중복 가져오기 방지용(이미 DB에 있으면 스킵).
 //  - APP_VERSION은 열린 탭의 '새 버전 새로고침 안내' 감지에 사용(/api/app-version).
 
-export const APP_VERSION = "2026-12-03.1";
+export const APP_VERSION = "2026-12-08.1";
 
 export interface ReleaseDraftSeed {
   key: string;                                  // 고유 키 (중복 방지)
@@ -17,6 +17,15 @@ export interface ReleaseDraftSeed {
 }
 
 export const PENDING_DRAFTS: ReleaseDraftSeed[] = [
+  {
+    key: "2026-12-08-mandate-esign",
+    title: "[딥릴리프] 유가족 대리 위임 계약 — 유족이 휴대전화 인증으로 바로 서명합니다",
+    items: [
+      { text: "딥릴리프 사건 화면에 «위임 계약» 탭이 생겼습니다. 유족이 협의회에 교육청·학교 조사 요청과 협의·협상을 맡기는 계약을 만들고, 미리보기 PDF로 확인한 뒤 [보내기]를 누르면 유족마다 서명 주소가 문자로 갑니다", link: "/cms-tbfa.html#martyrdom" },
+      { text: "유족은 로그인 없이 문자 주소를 열고, 자기 휴대전화로 받은 인증번호로 본인 확인을 한 뒤 계약서·위임장·개인정보 동의를 읽고 손글씨로 서명합니다. 주민등록번호는 받지 않습니다" },
+      { text: "모든 유족이 서명하면 계약서(위임장·동의서 포함)와 교육청·학교 제출용 위임장 PDF가 고칠 수 없게 보관되고, 담당자에게 알림이, 유족에게 내려받기 문자가 갑니다. 계약 문구는 [양식 보기·고치기]에서 최고 관리자가 고칠 수 있습니다(앞으로 보내는 계약부터 적용)" },
+    ],
+  },
   {
     key: "2026-12-03-ai-flash-restore",
     title: "[AI] 빠른 AI 작업이 다시 작동합니다 — 딥릴리프 자료 분류·골든타임 제언·아침 브리핑",

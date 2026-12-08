@@ -516,6 +516,12 @@
 [functions."contract-my-pdf"]
   included_files = ["assets/fonts/**"]
 
+# ★ 2026-12-08 유가족 대리 위임 계약 — 계약서·위임장 PDF를 만드는 함수는 한글 폰트 필요(딥릴리프 탭·유족 서명 화면).
+[functions."admin-martyrdom-mandates"]
+  included_files = ["assets/fonts/**"]
+[functions."mandate"]
+  included_files = ["assets/fonts/**"]
+
 # ★ 뉴스·여론 분석 자동 수집 (매일 09:00 KST = UTC 00:00)
 [functions."cron-org-news"]
   schedule = "0 0 * * *"

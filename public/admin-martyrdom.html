@@ -793,6 +793,44 @@ body {
   .case-progress-box .progress-grid { grid-template-columns: 1fr; }
   .ext-layout { grid-template-columns: 1fr; }
 }
+
+/* ── 위임 계약 탭 (2026-12-08) ── */
+.mandate-head { display:flex; gap:12px; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; margin-bottom:14px; }
+.mandate-h-title { font-size:15px; font-weight:700; color:#1e293b; }
+.mandate-h-desc { font-size:12.5px; color:#64748b; margin-top:3px; max-width:620px; line-height:1.55; }
+.mandate-h-btns { display:flex; gap:6px; }
+.mandate-card { border:1px solid #e2e8f0; border-radius:10px; padding:12px 14px; margin-bottom:12px; background:#fff; }
+.mandate-card-top { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:8px; }
+.m-muted { color:#64748b; font-size:12px; }
+.mstat { font-size:11.5px; font-weight:700; padding:2px 8px; border-radius:999px; background:#f1f5f9; color:#475569; }
+.mstat-draft { background:#f1f5f9; color:#475569; }
+.mstat-sent { background:#eff6ff; color:#1d4ed8; }
+.mstat-done { background:#ecfdf5; color:#047857; }
+.mstat-void { background:#fef2f2; color:#b91c1c; }
+.mandate-signers { width:100%; border-collapse:collapse; font-size:12.5px; }
+.mandate-signers th { text-align:left; color:#64748b; font-weight:600; border-bottom:1px solid #e2e8f0; padding:5px 6px; }
+.mandate-signers td { border-bottom:1px solid #f1f5f9; padding:6px; vertical-align:middle; }
+.mtag { font-size:11px; padding:1px 7px; border-radius:999px; background:#f1f5f9; color:#475569; white-space:nowrap; }
+.mtag-sent { background:#eff6ff; color:#1d4ed8; }
+.mtag-verified { background:#fffbeb; color:#b45309; }
+.mtag-signed { background:#ecfdf5; color:#047857; }
+.mtag-bad { background:#fef2f2; color:#b91c1c; }
+.mandate-meta { font-size:11.5px; color:#94a3b8; margin-top:8px; }
+.mandate-btns { margin-top:8px; display:flex; gap:6px; flex-wrap:wrap; }
+.mandate-links { margin-top:10px; padding:10px; border-radius:8px; background:#f8fafc; border:1px dashed #cbd5e1; }
+.mandate-link-row { display:flex; gap:6px; align-items:center; margin-top:6px; font-size:12px; }
+.mandate-link-row input { flex:1; font-size:11.5px; padding:4px 6px; border:1px solid #cbd5e1; border-radius:6px; }
+#mandateOverlay .modal-box.mandate-form-box { max-width:760px; width:96%; max-height:90vh; overflow:auto; }
+#mandateOverlay .modal-box.mandate-tpl-box { max-width:860px; width:96%; max-height:92vh; overflow:auto; }
+.mf-section { font-size:12.5px; font-weight:700; color:#334155; margin:12px 0 6px; padding-top:8px; border-top:1px solid #f1f5f9; }
+.mf-grid { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+.mf-grid .form-row input, .mf-grid .form-row select { width:100%; }
+.mf-signer { display:flex; gap:6px; align-items:center; margin-bottom:6px; flex-wrap:wrap; }
+.mf-signer input { flex:1; min-width:120px; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; font-size:13px; }
+.mf-role { font-size:11.5px; color:#64748b; width:96px; }
+.mf-note { font-size:12px; color:#64748b; margin:8px 0; line-height:1.55; }
+.mandate-tpl-text { width:100%; min-height:360px; font-family:inherit; font-size:12.5px; line-height:1.6; padding:8px; border:1px solid #cbd5e1; border-radius:6px; }
+@media (max-width:640px) { .mf-grid { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
@@ -1094,6 +1132,6 @@ body {
 
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
-<script src="/js/admin-martyrdom.js?v=20260712-noemoji"></script>
+<script src="/js/admin-martyrdom.js?v=20261208-mandate"></script>
 </body>
 </html>

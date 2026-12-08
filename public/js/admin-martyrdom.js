@@ -725,6 +725,7 @@ async function loadDetail(id) {
   outputCache = {}; caseDeadlines = []; caseActions = []; caseDraft = null;   // 이전 사건 데이터 잔상 방지
   _mockDraft = null;   // 평행 mock 서면 상태 초기화(사건 전환 시)
   familySummaryCache = null; statsData = null;  // P4 상태 초기화(사건 전환 시)
+  mandateData = null; mandateLinks = {};         // 위임 계약 상태 초기화(사건 전환 시)
   destroyStatsCharts();  // Chart 인스턴스 해제(메모리 누수 방지)
   try {
     const d = await apiDetail(id);
@@ -875,6 +876,7 @@ function renderDetail(d) {
   <button class="tab-btn"        id="tab-analysis"     onclick="switchTab('tab-analysis')">③ 분석</button>
   <button class="tab-btn"        id="tab-draft"        onclick="switchTab('tab-draft')">④ 서면</button>
   <button class="tab-btn"        id="tab-deadlines"    onclick="switchTab('tab-deadlines')">⑤ 기한</button>
+  <button class="tab-btn"        id="tab-mandate"      onclick="switchTab('tab-mandate')">위임 계약</button>
   <button class="tab-btn"        id="tab-stats"        onclick="switchTab('tab-stats')">통계</button>
   <button class="tab-btn"        id="tab-publications" onclick="switchTab('tab-publications')">발간</button>
   ${canExternalReview ? `<button class="tab-btn" id="tab-external" onclick="switchTab('tab-external')">외부 자료</button>` : ""}
@@ -885,6 +887,7 @@ function renderDetail(d) {
   ${renderTabAnalysis()}
   ${renderTabDraft()}
   ${renderTabDeadlines()}
+  ${renderTabMandate()}
   ${renderTabStats()}
   ${renderTabPublications()}
   ${canExternalReview ? renderTabExternal() : ""}
@@ -911,6 +914,7 @@ function switchTab(tabId) {
   }
   if (tabId === "tab-publications") loadPublications();
   if (tabId === "tab-external")     loadExternalTab();   // R43 외부 자료 탭 진입 시 로드
+  if (tabId === "tab-mandate")      loadMandates();      // 2026-12-08 유가족 대리 위임 계약
 }
 
 // ── 공용 산출물 헬퍼 (검토 바·빈 안내·패널 갱신) ─────────────────────────────
@@ -3690,4 +3694,346 @@ async function apiExternalSettings(body) {
   if (USE_MOCK_EXT) return Promise.resolve(MOCK_EXTERNAL_SETTINGS);
   if (body) return apiFetch("/api/admin-martyrdom-external-settings", { method: "PATCH", body });
   return apiFetch("/api/admin-martyrdom-external-settings");
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   위임 계약 탭 (2026-12-08) — 유가족 대리 위임 계약
+   사건별로 계약을 만들고 → 미리보기 PDF로 확인 → [보내기]하면 유족마다 서명 주소가 문자로 감.
+   유족은 휴대전화 인증번호로 본인 확인 뒤 로그인 없이 서명. 모두 서명하면 계약서·위임장 PDF 고정.
+   API: /api/admin-martyrdom-mandates (lib/mandate-service.ts · lib/mandate-terms.ts 단일 출처)
+   ═══════════════════════════════════════════════════════════════════════════ */
+var mandateData = null;        // { mandates:[...], defaults:{...} }
+var mandateLinks = {};         // 계약 id → 방금 보낸 주소 목록(문자 실패 시 직접 전달용)
+var mandateEditingId = null;   // 고치는 중인 계약 id (null = 새 계약)
+var MANDATE_STATE_LABELS = { pending: "문자 전", sent: "문자 보냄", verified: "본인 확인함", signed: "서명 완료" };
+
+function mFmtDT(d) {
+  if (!d) return "";
+  try {
+    return new Date(d).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  } catch (e) { return String(d).slice(0, 16); }
+}
+function mUnwrap(r) { return (r && r.data && r.data.data) || (r && r.data) || {}; }
+
+function renderTabMandate() {
+  return `<div class="tab-panel" id="tab-mandate-panel" style="display:none"><div id="mandateArea"><div class="list-loading">불러오는 중…</div></div></div>`;
+}
+
+async function loadMandates() {
+  const area = document.getElementById("mandateArea");
+  if (!area || !currentCaseId) return;
+  area.innerHTML = '<div class="list-loading">불러오는 중…</div>';
+  try {
+    const r = await apiFetch(`/api/admin-martyrdom-mandates?caseId=${currentCaseId}`);
+    if (!r.ok) {
+      area.innerHTML = `<div class="alert-banner">${escapeHtml(r.error || "위임 계약을 불러오지 못했습니다")}</div>`;
+      return;
+    }
+    mandateData = mUnwrap(r);
+    renderMandates();
+  } catch (e) {
+    if (e.message !== "auth") area.innerHTML = '<div class="alert-banner">위임 계약을 불러오지 못했습니다</div>';
+  }
+}
+
+function renderMandates() {
+  const area = document.getElementById("mandateArea");
+  if (!area) return;
+  const list = (mandateData && mandateData.mandates) || [];
+  const head = `<div class="mandate-head">
+    <div>
+      <div class="mandate-h-title">유가족 대리 위임 계약</div>
+      <div class="mandate-h-desc">유족이 협의회에 교육청·학교 조사 요청과 협의·협상을 맡기는 계약입니다. 유족은 문자로 받은 주소에서 휴대전화 인증번호로 본인 확인 뒤 서명합니다.</div>
+    </div>
+    <div class="mandate-h-btns">
+      <button class="btn-sm btn-secondary" onclick="openMandateTemplate()">양식 보기·고치기</button>
+      <button class="btn-sm" onclick="openMandateForm()">+ 새 위임 계약</button>
+    </div>
+  </div>`;
+  if (!list.length) {
+    area.innerHTML = head + emptyHint("아직 위임 계약이 없습니다", "[+ 새 위임 계약]에서 유족 정보를 넣고 저장한 뒤, 미리보기 PDF로 확인하고 [보내기]를 누르세요.");
+    return;
+  }
+  area.innerHTML = head + list.map(renderMandateCard).join("");
+}
+
+function mandatePeriodLabel(n) { n = Number(n) || 12; return n % 12 === 0 ? (n / 12) + "년" : n + "개월"; }
+
+function renderMandateCard(m) {
+  const f = m.fields || {};
+  const stCls = { draft: "mstat-draft", sent: "mstat-sent", completed: "mstat-done", voided: "mstat-void" }[m.status] || "";
+  const rows = (m.signers || []).map(s => {
+    const label = MANDATE_STATE_LABELS[s.state] || s.state;
+    let act = "";
+    if (m.status === "sent" && s.state !== "signed") act = `<button class="btn-xs" onclick="resendMandate(${m.id}, ${s.id})">문자 다시 보내기</button>`;
+    if (m.status === "completed") act = `<button class="btn-xs" onclick="resendMandate(${m.id}, ${s.id})">내려받기 문자</button>`;
+    return `<tr>
+      <td>${escapeHtml(s.roleLabel)}</td>
+      <td><strong>${escapeHtml(s.name)}</strong> <span class="m-muted">${escapeHtml(s.relationship)}</span></td>
+      <td>${escapeHtml(s.phone)}</td>
+      <td><span class="mtag mtag-${escapeHtml(s.state)}">${escapeHtml(label)}</span>${s.signedAt ? ` <span class="m-muted">${mFmtDT(s.signedAt)}</span>` : ""}</td>
+      <td>${act}</td>
+    </tr>`;
+  }).join("");
+  const pv = m.status === "completed" ? "" : " (미리보기)";
+  const btns = [
+    `<button class="btn-xs" onclick="downloadMandatePdf(${m.id}, 'contract')">계약서 PDF${pv}</button>`,
+    `<button class="btn-xs" onclick="downloadMandatePdf(${m.id}, 'poa')">위임장 PDF${pv}</button>`,
+  ];
+  if (m.status === "draft") {
+    btns.push(`<button class="btn-xs" onclick="openMandateForm(${m.id})">고치기</button>`);
+    btns.push(`<button class="btn-xs btn-warn" onclick="sendMandate(${m.id})">보내기</button>`);
+    btns.push(`<button class="btn-xs btn-danger" onclick="deleteMandate(${m.id})">삭제</button>`);
+  }
+  if (m.status === "completed" && !m.hasDocument) btns.push(`<button class="btn-xs" onclick="reissueMandate(${m.id})">완료본 다시 만들기</button>`);
+  if (m.status === "sent" || m.status === "completed") btns.push(`<button class="btn-xs btn-danger" onclick="voidMandate(${m.id})">무효·해지 처리</button>`);
+  const times = [
+    `만듦 ${mFmtDT(m.createdAt)}`,
+    m.sentAt ? `보냄 ${mFmtDT(m.sentAt)}` : "",
+    m.completedAt ? `완료 ${mFmtDT(m.completedAt)}` : "",
+    m.voidedAt ? `무효 ${mFmtDT(m.voidedAt)}${m.voidedReason ? " — " + escapeHtml(m.voidedReason) : ""}` : "",
+  ].filter(Boolean).join(" · ");
+  const links = mandateLinks[m.id] || [];
+  const linkHtml = links.length ? `<div class="mandate-links">
+      <div class="m-muted">문자가 안 갔거나 다른 방법으로 전하려면 아래 주소를 유족에게 보내세요. 주소를 연 뒤에도 유족 휴대전화 인증번호가 있어야 서명할 수 있습니다.</div>
+      ${links.map(l => `<div class="mandate-link-row"><span>${escapeHtml(l.name)} ${l.smsOk ? '<span class="mtag mtag-sent">문자 보냄</span>' : '<span class="mtag mtag-bad">문자 실패</span>'}</span>
+        <input readonly value="${escapeHtml(l.url)}" onclick="this.select()">
+        <button class="btn-xs" onclick="copyMandateLink(this)" data-url="${escapeHtml(l.url)}">복사</button></div>`).join("")}
+    </div>` : "";
+  return `<div class="mandate-card">
+    <div class="mandate-card-top">
+      <span class="mstat ${stCls}">${escapeHtml(m.statusLabel || m.status)}</span>
+      <strong>위임 계약 #${m.id}</strong>
+      <span class="m-muted">고(故) ${escapeHtml(f.deceasedName || "")} 선생님 · ${escapeHtml(f.schoolName || "")} · ${escapeHtml(f.eduOffice || "")} · 기간 ${mandatePeriodLabel(f.periodMonths)}</span>
+    </div>
+    <table class="mandate-signers">
+      <thead><tr><th>구분</th><th>유족</th><th>휴대전화</th><th>상태</th><th></th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div class="mandate-meta">${times}${m.documentSha256 ? ` · 계약서 지문 ${escapeHtml(String(m.documentSha256).slice(0, 12))}…` : ""}</div>
+    <div class="mandate-btns">${btns.join(" ")}</div>
+    ${linkHtml}
+  </div>`;
+}
+
+function copyMandateLink(btn) {
+  const url = btn.getAttribute("data-url") || "";
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(() => toast("주소를 복사했습니다"), () => toast("복사하지 못했습니다. 주소 칸을 눌러 직접 복사하세요", "error"));
+  } else {
+    toast("주소 칸을 눌러 직접 복사하세요");
+  }
+}
+
+/* ── 새 계약 / 고치기 창 ── */
+function mandateOverlay() {
+  let el = document.getElementById("mandateOverlay");
+  if (!el) { el = document.createElement("div"); el.id = "mandateOverlay"; el.className = "modal-overlay"; document.body.appendChild(el); }
+  return el;
+}
+function closeMandateModal() { const el = document.getElementById("mandateOverlay"); if (el) el.style.display = "none"; mandateEditingId = null; }
+
+function mandateSignerRowHtml(s, idx) {
+  s = s || {};
+  return `<div class="mf-signer" data-idx="${idx}">
+    <span class="mf-role">${idx === 0 ? "유족 대표" : "함께 맡기는 유족"}</span>
+    <input class="mf-s-name" placeholder="이름" value="${escapeHtml(s.name || "")}">
+    <input class="mf-s-rel" placeholder="고인과의 관계 (예: 배우자)" value="${escapeHtml(s.relationship || "")}">
+    <input class="mf-s-phone" placeholder="휴대전화 010-0000-0000" value="${escapeHtml(s.phone || "")}" inputmode="tel">
+    ${idx === 0 ? "" : `<button class="btn-xs btn-danger" onclick="removeMandateSignerRow(this)">빼기</button>`}
+  </div>`;
+}
+function addMandateSignerRow() {
+  const box = document.getElementById("mf_signers");
+  const n = box.querySelectorAll(".mf-signer").length;
+  if (n >= 5) { toast("유족은 5명까지 넣을 수 있습니다", "error"); return; }
+  box.insertAdjacentHTML("beforeend", mandateSignerRowHtml({}, n));
+}
+function removeMandateSignerRow(btn) {
+  const row = btn.closest(".mf-signer");
+  if (row) row.remove();
+}
+
+function openMandateForm(id) {
+  mandateEditingId = id || null;
+  const d = (mandateData && mandateData.defaults) || {};
+  const m = id ? ((mandateData && mandateData.mandates) || []).find(x => x.id === id) : null;
+  const f = m ? (m.fields || {}) : d;
+  const signers = m ? (m.signers || []) : [{}];
+  const v = (k, fb) => escapeHtml(f[k] != null && f[k] !== "" ? f[k] : (fb || ""));
+  const period = Number(f.periodMonths || 12);
+  const el = mandateOverlay();
+  el.innerHTML = `<div class="modal-box mandate-form-box">
+    <div class="modal-title"><strong>${id ? "위임 계약 고치기" : "새 위임 계약"}</strong><button class="modal-close" onclick="closeMandateModal()">&times;</button></div>
+    <div class="mf-section">고인</div>
+    <div class="mf-grid">
+      <div class="form-row"><label>고인 성명</label><input id="mf_deceasedName" value="${v("deceasedName")}"></div>
+      <div class="form-row"><label>학교명</label><input id="mf_schoolName" value="${v("schoolName")}"></div>
+      <div class="form-row"><label>직위</label><input id="mf_position" value="${v("position", "교사")}"></div>
+      <div class="form-row"><label>사망일</label><input id="mf_deceasedAt" type="date" value="${v("deceasedAt")}"></div>
+    </div>
+    <div class="mf-section">상대 기관·담당자</div>
+    <div class="mf-grid">
+      <div class="form-row"><label>교육청</label><input id="mf_eduOffice" value="${v("eduOffice")}" placeholder="예: 대구광역시교육청"></div>
+      <div class="form-row"><label>계약 기간</label><select id="mf_period">
+        <option value="6"${period === 6 ? " selected" : ""}>6개월</option>
+        <option value="12"${period === 12 ? " selected" : ""}>1년</option>
+        <option value="24"${period === 24 ? " selected" : ""}>2년</option></select></div>
+      <div class="form-row"><label>협의회 담당자</label><input id="mf_staffName" value="${v("staffName")}"></div>
+      <div class="form-row"><label>담당자 연락처 (유족에게 보임)</label><input id="mf_staffPhone" value="${v("staffPhone")}" placeholder="010-0000-0000"></div>
+    </div>
+    <div class="mf-section">유족 — 서명할 사람마다 한 줄 (첫 줄이 유족 대표·최대 5명)</div>
+    <div id="mf_signers">${signers.map((s, i) => mandateSignerRowHtml(s, i)).join("")}</div>
+    <button class="btn-xs" onclick="addMandateSignerRow()">+ 유족 추가</button>
+    <p class="mf-note">유족마다 자기 휴대전화로 인증번호를 받아 직접 서명합니다. 생년월일·주소는 유족이 서명할 때 입력합니다(주민등록번호는 받지 않습니다).</p>
+    <div class="modal-footer">
+      <button class="btn-modal-cancel" onclick="closeMandateModal()">취소</button>
+      <button class="btn" onclick="submitMandateForm()">저장</button>
+    </div>
+  </div>`;
+  el.style.display = "flex";
+}
+
+async function submitMandateForm() {
+  const g = (id) => (document.getElementById(id) || {}).value || "";
+  const signers = Array.from(document.querySelectorAll("#mf_signers .mf-signer")).map(row => ({
+    name: row.querySelector(".mf-s-name").value.trim(),
+    relationship: row.querySelector(".mf-s-rel").value.trim(),
+    phone: row.querySelector(".mf-s-phone").value.trim(),
+  }));
+  const fields = {
+    deceasedName: g("mf_deceasedName").trim(), schoolName: g("mf_schoolName").trim(), position: g("mf_position").trim(),
+    deceasedAt: g("mf_deceasedAt"), eduOffice: g("mf_eduOffice").trim(), periodMonths: Number(g("mf_period") || 12),
+    staffName: g("mf_staffName").trim(), staffPhone: g("mf_staffPhone").trim(),
+  };
+  const body = mandateEditingId
+    ? { action: "update", id: mandateEditingId, fields, signers }
+    : { action: "create", caseId: currentCaseId, fields, signers };
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-mandates", { method: "POST", body });
+    if (!r.ok) { toast(r.error || "저장하지 못했습니다", "error"); return; }
+    toast(r.message || "저장했습니다");
+    closeMandateModal();
+    loadMandates();
+  } catch (e) { if (e.message !== "auth") toast("저장 오류", "error"); }
+}
+
+/* ── 보내기·다시 보내기·무효·삭제·완료본 ── */
+async function sendMandate(id) {
+  const m = ((mandateData && mandateData.mandates) || []).find(x => x.id === id);
+  const n = m ? (m.signers || []).length : 0;
+  if (!confirm(`유족 ${n}명에게 서명 요청 문자를 보냅니다.\n보낸 뒤에는 계약 내용을 고칠 수 없습니다(고치려면 무효 처리 후 새로 만듦).\n미리보기 PDF로 내용을 확인하셨나요? 보낼까요?`)) return;
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-mandates", { method: "POST", body: { action: "send", id } });
+    if (!r.ok) { toast(r.error || "보내지 못했습니다", "error"); return; }
+    const d = mUnwrap(r);
+    mandateLinks[id] = d.links || [];
+    toast(r.message || "보냈습니다", (d.links || []).some(l => !l.smsOk) ? "error" : "");
+    loadMandates();
+  } catch (e) { if (e.message !== "auth") toast("보내기 오류", "error"); }
+}
+
+async function resendMandate(id, signerId) {
+  const m = ((mandateData && mandateData.mandates) || []).find(x => x.id === id);
+  const s = m ? (m.signers || []).find(x => x.id === signerId) : null;
+  const done = m && m.status === "completed";
+  if (!confirm(`${s ? s.name + "님께 " : ""}${done ? "계약서 내려받기" : "서명"} 주소를 새로 만들어 문자로 보냅니다. 이전에 보낸 주소는 더 이상 열리지 않습니다. 보낼까요?`)) return;
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-mandates", { method: "POST", body: { action: "resend", id, signerId } });
+    if (!r.ok) { toast(r.error || "보내지 못했습니다", "error"); return; }
+    const d = mUnwrap(r);
+    mandateLinks[id] = [{ name: s ? s.name : "", url: d.url, smsOk: d.smsOk }];
+    toast(r.message || "보냈습니다", d.smsOk ? "" : "error");
+    loadMandates();
+  } catch (e) { if (e.message !== "auth") toast("보내기 오류", "error"); }
+}
+
+async function voidMandate(id) {
+  const reason = prompt("무효·해지 사유를 적어 주세요.\n(예: 유족이 해지를 알려옴 / 내용 잘못으로 새로 보냄)\n처리하면 유족에게 보낸 주소는 더 이상 열리지 않습니다.");
+  if (reason == null) return;
+  if (!reason.trim()) { toast("사유를 입력해야 합니다", "error"); return; }
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-mandates", { method: "POST", body: { action: "void", id, reason: reason.trim() } });
+    if (!r.ok) { toast(r.error || "처리하지 못했습니다", "error"); return; }
+    toast(r.message || "무효 처리했습니다");
+    loadMandates();
+  } catch (e) { if (e.message !== "auth") toast("처리 오류", "error"); }
+}
+
+async function deleteMandate(id) {
+  if (!confirm("작성 중인 위임 계약을 지울까요?")) return;
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-mandates", { method: "POST", body: { action: "delete", id } });
+    if (!r.ok) { toast(r.error || "지우지 못했습니다", "error"); return; }
+    toast(r.message || "지웠습니다");
+    loadMandates();
+  } catch (e) { if (e.message !== "auth") toast("삭제 오류", "error"); }
+}
+
+async function reissueMandate(id) {
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-mandates", { method: "POST", body: { action: "reissue", id } });
+    if (!r.ok) { toast(r.error || "만들지 못했습니다", "error"); return; }
+    toast(r.message || "다시 만들었습니다");
+    loadMandates();
+  } catch (e) { if (e.message !== "auth") toast("처리 오류", "error"); }
+}
+
+async function downloadMandatePdf(id, kind) {
+  try {
+    const res = await fetch(`/api/admin-martyrdom-mandates?id=${id}&pdf=${kind}`, { credentials: "include" });
+    const ct = res.headers.get("Content-Type") || "";
+    if (!res.ok || ct.indexOf("application/pdf") === -1) {
+      let msg = "PDF를 만들지 못했습니다";
+      try { const j = await res.json(); msg = j.error || msg; } catch (e) { /* 무시 */ }
+      toast(msg, "error");
+      return;
+    }
+    const cd = res.headers.get("Content-Disposition") || "";
+    const mm = /filename\*=UTF-8''([^;]+)/.exec(cd);
+    const fname = mm ? decodeURIComponent(mm[1]) : (kind === "poa" ? "위임장.pdf" : "위임계약서.pdf");
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = fname;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1500);
+  } catch (e) { toast("PDF 내려받기 오류", "error"); }
+}
+
+/* ── 양식 보기·고치기 (최고 관리자만 저장 가능 — 서버가 확인) ── */
+async function openMandateTemplate() {
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-mandates?templates=1");
+    if (!r.ok) { toast(r.error || "양식을 불러오지 못했습니다", "error"); return; }
+    const d = mUnwrap(r);
+    const c = d.contract || {}, p = d.poa || {};
+    const el = mandateOverlay();
+    el.innerHTML = `<div class="modal-box mandate-tpl-box">
+      <div class="modal-title"><strong>위임 계약 양식</strong><button class="modal-close" onclick="closeMandateModal()">&times;</button></div>
+      <p class="mf-note">여기서 고친 양식은 <b>앞으로 보내는 계약부터</b> 적용됩니다. 이미 보낸 계약서는 보낼 때의 문구 그대로 남습니다. 저장은 최고 관리자만 할 수 있습니다.<br>
+      치환 자리: ${(d.placeholders || []).map(x => "{{" + escapeHtml(x.replace(/\(.*\)$/, "")) + "}}").join(" ")} — {{유족목록}}·{{위임인목록}}은 꼭 남겨 두세요.</p>
+      <div class="mf-section">계약서 본문 (현재 ${c.version ? c.version + "판" : "기본 문구"})</div>
+      <input id="tpl_c_title" value="${escapeHtml(c.title || "")}" style="width:100%;margin-bottom:6px">
+      <textarea id="tpl_c_body" class="mandate-tpl-text">${escapeHtml(c.body || "")}</textarea>
+      <div style="text-align:right;margin:6px 0 12px"><button class="btn-xs btn-warn" onclick="saveMandateTemplate('contract')">계약서 양식 저장</button></div>
+      <div class="mf-section">위임장 본문 (현재 ${p.version ? p.version + "판" : "기본 문구"})</div>
+      <textarea id="tpl_p_body" class="mandate-tpl-text" style="min-height:220px">${escapeHtml(p.body || "")}</textarea>
+      <div style="text-align:right;margin:6px 0 4px"><button class="btn-xs btn-warn" onclick="saveMandateTemplate('poa')">위임장 양식 저장</button></div>
+      <div class="modal-footer"><button class="btn-modal-cancel" onclick="closeMandateModal()">닫기</button></div>
+    </div>`;
+    el.style.display = "flex";
+  } catch (e) { if (e.message !== "auth") toast("양식 불러오기 오류", "error"); }
+}
+
+async function saveMandateTemplate(kind) {
+  const body = kind === "poa"
+    ? { action: "saveTemplate", kind, title: "위임장", body: document.getElementById("tpl_p_body").value }
+    : { action: "saveTemplate", kind, title: document.getElementById("tpl_c_title").value, body: document.getElementById("tpl_c_body").value };
+  if (!confirm("양식을 새 판으로 저장할까요? 앞으로 보내는 계약부터 적용됩니다.")) return;
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-mandates", { method: "POST", body });
+    if (!r.ok) { toast(r.error || "저장하지 못했습니다", "error"); return; }
+    toast(r.message || "저장했습니다");
+  } catch (e) { if (e.message !== "auth") toast("저장 오류", "error"); }
 }
