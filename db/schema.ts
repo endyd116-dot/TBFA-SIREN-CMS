@@ -5689,3 +5689,106 @@ export const ledgerDisclosures = pgTable("ledger_disclosures", {
   updatedAt:       timestamp("updated_at", tz).defaultNow().notNull(),
 });
 /* === 결산·내부결재·공익법인 끝 === */
+
+
+/* === 유가족 대리 위임 계약 === (2026-12-08) 마이그: migrate-martyrdom-mandates (적용 완료·파일 삭제)
+   딥릴리프 사건 «위임 계약» 탭 + 유족 휴대전화 인증 서명(/mandate.html).
+   조회·저장은 lib/mandate-service.ts 의 raw SQL을 쓴다. 이 정의는 DB 구조 기록이다.
+   사건(case_id)과 FK를 두지 않는다 — 사건을 지워도 서명된 계약은 남아야 하므로 고인 정보는 fields에 복사.
+   토큰·인증번호·세션은 해시(sha256)만 저장한다. */
+export const martyrdomMandates = pgTable("martyrdom_mandates", {
+  id:               serial("id").primaryKey(),
+  caseId:           integer("case_id").notNull(),
+  templateId:       integer("template_id"),
+  poaTemplateId:    integer("poa_template_id"),
+  entityId:         integer("entity_id"),                                        // contract_business_entities(협의회 도장)
+  status:           varchar("status", { length: 20 }).notNull().default("draft"), // draft|sent|completed|voided
+  title:            text("title").notNull().default("유가족 대리 위임 계약서"),
+  fields:           jsonb("fields").notNull().default(sql`'{}'::jsonb`),          // 고인·학교·교육청·담당자·기간
+  bodySnapshot:     text("body_snapshot"),                                       // 보낼 때 고정한 계약서 본문
+  poaSnapshot:      text("poa_snapshot"),                                        // 보낼 때 고정한 위임장 본문
+  companySealR2Key: text("company_seal_r2_key"),
+  companySignedAt:  timestamp("company_signed_at", tz),
+  companySignedBy:  integer("company_signed_by"),
+  documentR2Key:    text("document_r2_key"),                                     // 완료본 계약서 PDF
+  documentSha256:   text("document_sha256"),
+  poaR2Key:         text("poa_r2_key"),                                          // 완료본 위임장 PDF
+  poaSha256:        text("poa_sha256"),
+  sentAt:           timestamp("sent_at", tz),
+  completedAt:      timestamp("completed_at", tz),
+  voidedAt:         timestamp("voided_at", tz),
+  voidedReason:     text("voided_reason"),
+  voidedBy:         integer("voided_by"),
+  createdBy:        integer("created_by"),
+  createdAt:        timestamp("created_at", tz).defaultNow().notNull(),
+  updatedAt:        timestamp("updated_at", tz).defaultNow().notNull(),
+}, (t) => ({
+  caseIdx:   index("martyrdom_mandates_case_idx").on(t.caseId),
+  statusIdx: index("martyrdom_mandates_status_idx").on(t.status),
+}));
+
+export const martyrdomMandateSigners = pgTable("martyrdom_mandate_signers", {
+  id:               serial("id").primaryKey(),
+  mandateId:        integer("mandate_id").notNull().references(() => martyrdomMandates.id, { onDelete: "cascade" }),
+  role:             varchar("role", { length: 20 }).notNull().default("representative"), // representative|co
+  sortOrder:        integer("sort_order").notNull().default(0),
+  name:             text("name").notNull(),
+  relationship:     text("relationship"),
+  phone:            varchar("phone", { length: 20 }).notNull(),
+  birthDate:        varchar("birth_date", { length: 20 }),                       // 서명할 때 유족이 입력(주민번호는 받지 않음)
+  address:          text("address"),                                             // 유족 대표만
+  consents:         jsonb("consents"),                                           // 개인정보 동의 항목별 결과
+  tokenHash:        varchar("token_hash", { length: 64 }),
+  tokenExpiresAt:   timestamp("token_expires_at", tz),
+  otpHash:          varchar("otp_hash", { length: 64 }),
+  otpExpiresAt:     timestamp("otp_expires_at", tz),
+  otpAttempts:      integer("otp_attempts").notNull().default(0),
+  otpSentCount:     integer("otp_sent_count").notNull().default(0),
+  otpLastSentAt:    timestamp("otp_last_sent_at", tz),
+  verifiedAt:       timestamp("verified_at", tz),
+  sessionHash:      varchar("session_hash", { length: 64 }),
+  sessionExpiresAt: timestamp("session_expires_at", tz),
+  sigR2Key:         text("sig_r2_key"),
+  sigType:          varchar("sig_type", { length: 10 }),                         // draw|type
+  signedName:       text("signed_name"),
+  signedAt:         timestamp("signed_at", tz),
+  signIp:           varchar("sign_ip", { length: 64 }),
+  signDevice:       text("sign_device"),
+  linkSentAt:       timestamp("link_sent_at", tz),
+  linkSentCount:    integer("link_sent_count").notNull().default(0),
+  createdAt:        timestamp("created_at", tz).defaultNow().notNull(),
+  updatedAt:        timestamp("updated_at", tz).defaultNow().notNull(),
+}, (t) => ({
+  mandateIdx: index("martyrdom_mandate_signers_mandate_idx").on(t.mandateId),
+  tokenUq:    uniqueIndex("martyrdom_mandate_signers_token_uq").on(t.tokenHash).where(sql`token_hash IS NOT NULL`),
+}));
+
+/** 증적 기록(append-only) — 작성 중 계약을 지울 때만 함께 지운다 */
+export const martyrdomMandateEvents = pgTable("martyrdom_mandate_events", {
+  id:        serial("id").primaryKey(),
+  mandateId: integer("mandate_id").notNull(),
+  signerId:  integer("signer_id"),
+  actor:     varchar("actor", { length: 20 }).notNull(),                          // admin|signer|system
+  action:    varchar("action", { length: 30 }).notNull(),
+  ip:        varchar("ip", { length: 64 }),
+  userAgent: text("user_agent"),
+  meta:      jsonb("meta"),
+  createdAt: timestamp("created_at", tz).defaultNow().notNull(),
+}, (t) => ({
+  mandateIdx: index("martyrdom_mandate_events_mandate_idx").on(t.mandateId),
+}));
+
+/** 계약서·위임장 양식 판 — 고치면 새 판을 넣고 앞 판은 is_active=false */
+export const martyrdomMandateTemplates = pgTable("martyrdom_mandate_templates", {
+  id:        serial("id").primaryKey(),
+  kind:      varchar("kind", { length: 20 }).notNull(),                           // contract|poa
+  title:     text("title").notNull(),
+  body:      text("body").notNull(),
+  version:   integer("version").notNull().default(1),
+  isActive:  boolean("is_active").notNull().default(true),
+  updatedBy: integer("updated_by"),
+  createdAt: timestamp("created_at", tz).defaultNow().notNull(),
+}, (t) => ({
+  kindIdx: index("martyrdom_mandate_templates_kind_idx").on(t.kind, t.isActive),
+}));
+/* === 유가족 대리 위임 계약 끝 === */

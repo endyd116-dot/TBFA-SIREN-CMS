@@ -1,7 +1,7 @@
 // lib/mandate-service.ts
 // 유가족 대리 위임 계약 — 저장소 접근·문서 고정·완료 처리·문자 발송 (관리자 API와 유족 서명 API가 함께 씀)
 //
-// 표(마이그 migrate-martyrdom-mandates): martyrdom_mandates · martyrdom_mandate_signers ·
+// 표(마이그 migrate-martyrdom-mandates · 2026-12-08 적용 완료·파일 삭제 · 정의 기록은 db/schema.ts 끝): martyrdom_mandates · martyrdom_mandate_signers ·
 //   martyrdom_mandate_events(증적·append-only) · martyrdom_mandate_templates(양식 판)
 // 사건(martyrdom_cases)과 FK로 묶지 않는다 — 사건을 지워도 서명된 계약은 남아야 하므로 고인 정보는 계약에 복사.
 
@@ -23,7 +23,7 @@ export function isMissingTable(err: any): boolean {
   return err?.code === "42P01" || /martyrdom_mandate[a-z_]* .*does not exist|relation "martyrdom_mandate/i.test(m);
 }
 export const NEEDS_MIGRATION_MSG =
-  "위임 계약 기능을 쓰려면 표 만들기(마이그레이션)를 먼저 한 번 실행해야 합니다: https://tbfa.co.kr/api/migrate-martyrdom-mandates?run=1";
+  "위임 계약 저장 표를 찾지 못했습니다. 개발 담당에게 알려 주세요 (표 4개: martyrdom_mandates 외)";
 
 export function parseFields(v: any): any {
   if (!v) return {};
