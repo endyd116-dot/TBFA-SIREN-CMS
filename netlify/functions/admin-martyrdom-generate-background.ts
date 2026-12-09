@@ -15,17 +15,20 @@ import type { Context } from "@netlify/functions";
 import { db } from "../../db";
 import { sql } from "drizzle-orm";
 import { analyzeStrategy, buildGoldenAdvice, checkCriteria } from "../../lib/martyrdom-ai";
+import { buildEvidencePlan } from "../../lib/martyrdom-evidence";
 import { notifyMartyrdomAdmins } from "../../lib/martyrdom-notify";
 
 const TYPE_MAP: Record<string, string> = {
   strategy: "strategy",
   golden: "golden",
   criteria: "criteria_check",
+  evidence: "evidence_plan",   // 2026-12-09 «① 필요 자료» — /api/admin-martyrdom-evidence가 깨움
 };
 const TYPE_LABEL: Record<string, string> = {
   strategy: "전략 분석",
   golden: "골든타임 제언",
   criteria: "인정요건 대조",
+  evidence: "필요 자료 분석",
 };
 
 export default async (req: Request, _ctx: Context) => {
@@ -78,6 +81,11 @@ export default async (req: Request, _ctx: Context) => {
     } else if (type === "golden") {
       const r = await buildGoldenAdvice(caseId);
       contentJson = r.contentJson; ragSources = r.ragSources; modelUsed = r.modelUsed;
+    } else if (type === "evidence") {
+      /* 처리 중 행(outputId)에 담긴 조건(직무·사망 유형·학교 구분)으로 기준표를 뽑고 AI 맞춤 → 사건별 행에 합침 */
+      if (!outputId) throw new Error("필요 자료 분석은 outputId가 필요합니다");
+      const r = await buildEvidencePlan(caseId, outputId);
+      contentJson = r.contentJson; modelUsed = r.modelUsed;
     } else { /* criteria */
       const r = await checkCriteria(caseId);
       contentJson = r.contentJson; ragSources = r.ragSources; modelUsed = r.modelUsed;

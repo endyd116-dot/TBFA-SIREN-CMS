@@ -726,6 +726,7 @@ async function loadDetail(id) {
   _mockDraft = null;   // 평행 mock 서면 상태 초기화(사건 전환 시)
   familySummaryCache = null; statsData = null;  // P4 상태 초기화(사건 전환 시)
   mandateData = null; mandateLinks = {};         // 위임 계약 상태 초기화(사건 전환 시)
+  evData = null; evOpen = {}; evClearPoll();     // ① 필요 자료 상태 초기화(사건 전환 시)
   destroyStatsCharts();  // Chart 인스턴스 해제(메모리 누수 방지)
   try {
     const d = await apiDetail(id);
@@ -871,7 +872,7 @@ function renderDetail(d) {
   </div>
 </div>
 <div class="tab-bar">
-  <button class="tab-btn active" id="tab-golden"       onclick="switchTab('tab-golden')">① 골든타임</button>
+  <button class="tab-btn"        id="tab-evidence"     onclick="switchTab('tab-evidence')">① 필요 자료</button>
   <button class="tab-btn"        id="tab-docs"         onclick="switchTab('tab-docs')">② 자료</button>
   <button class="tab-btn"        id="tab-analysis"     onclick="switchTab('tab-analysis')">③ 분석</button>
   <button class="tab-btn"        id="tab-draft"        onclick="switchTab('tab-draft')">④ 서면</button>
@@ -882,7 +883,7 @@ function renderDetail(d) {
   ${canExternalReview ? `<button class="tab-btn" id="tab-external" onclick="switchTab('tab-external')">외부 자료</button>` : ""}
 </div>
 <div id="tab-content">
-  ${renderTabGolden()}
+  ${renderTabEvidence()}
   ${renderTabDocs(d)}
   ${renderTabAnalysis()}
   ${renderTabDraft()}
@@ -915,6 +916,7 @@ function switchTab(tabId) {
   if (tabId === "tab-publications") loadPublications();
   if (tabId === "tab-external")     loadExternalTab();   // R43 외부 자료 탭 진입 시 로드
   if (tabId === "tab-mandate")      loadMandates();      // 2026-12-08 유가족 대리 위임 계약
+  if (tabId === "tab-evidence")     loadEvidence({ silent: !!evData });   // 2026-12-09 ① 필요 자료(옛 골든타임 자리)
 }
 
 // ── 공용 산출물 헬퍼 (검토 바·빈 안내·패널 갱신) ─────────────────────────────
@@ -1264,9 +1266,9 @@ function renderStrategy(cj) {
       <div class="lc-top"><span class="strength ${STRENGTH_CLASS[l.strength] || "str-mid"}">${escapeHtml(l.strength || "-")}</span> <strong>${escapeHtml(l.title)}</strong></div>
       ${l.reasoning ? `<div class="lc-reason">${escapeHtml(l.reasoning)}</div>` : ""}</div>`).join("")}</div>`);
 
-  if (missing.length) out.push(`<div class="an-block"><div class="an-h">부족 자료 — 확보 액션으로</div>
+  if (missing.length) out.push(`<div class="an-block"><div class="an-h">부족 자료 — ① 필요 자료로 보내기</div>
     <div class="missing-list">${missing.map(m => `<div class="missing-row"><span class="ev-tag ev-missing">${escapeHtml(m)}</span>
-      <button class="btn-sm" onclick="addActionFromEvidence('${jsStr(m)}')">+ 액션 추가</button></div>`).join("")}</div></div>`);
+      <button class="btn-sm" onclick="evAddFromMissing('${jsStr(m)}')" title="① 필요 자료 탭의 학교·교육청·유족 목록에 넣습니다">→ 필요 자료로</button></div>`).join("")}</div></div>`);
 
   if (issues.length) out.push(`<div class="an-block"><div class="an-h">핵심 쟁점</div>
     <div>${issues.map(i => `<span class="tag">${escapeHtml(i)}</span>`).join(" ")}</div></div>`);
@@ -4036,4 +4038,803 @@ async function saveMandateTemplate(kind) {
     if (!r.ok) { toast(r.error || "저장하지 못했습니다", "error"); return; }
     toast(r.message || "저장했습니다");
   } catch (e) { if (e.message !== "auth") toast("저장 오류", "error"); }
+}
+
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   ① 필요 자료 탭 (2026-12-09) — 기준표 + AI 맞춤 + 사건별 진행표 (옛 ① 골든타임 자리)
+   유족·학교·교육청별 · 온라인/오프라인 · 직무·사망 유형·학교 구분별로 필요한 자료를 기준표에서 빠짐없이 뽑고,
+   AI가 이 사건에 맞게 범위·기간과 «이 사건에서 왜 중요한지»를 붙인다.
+   상태·요청일·메모로 진행을 관리하고 엑셀(전체·학교용·교육청용)과 자료 요청서 초안으로 내보낸다.
+   API: /api/admin-martyrdom-evidence (lib/martyrdom-evidence.ts · lib/martyrdom-evidence-catalog.ts 단일 출처)
+   ═══════════════════════════════════════════════════════════════════════════ */
+var evData = null;             // GET 결과(사건·조건·분석 상태·행·안내·요청서 정보·라벨)
+var evSub = "first";           // 보고 있는 칸
+var evFilter = { channel: "", urgency: "", status: "", showNA: false };
+var evOpen = {};               // 펼친 행 id
+var evPollTimer = null;
+var evPollTries = 0;
+var evCatalog = null;          // 기준표 관리 화면 데이터
+var evCatFilter = { section: "", q: "" };
+var evFormSection = "family";  // 항목 창의 구역
+var EV_SUBS = ["first", "school", "office", "family", "issue", "guide"];
+var EV_FALLBACK_LABELS = {
+  sections: { first: "먼저 할 일", school: "학교", office: "교육청", family: "유족", issue: "확인할 쟁점", guide: "안내" },
+  channels: { online: "온라인", offline: "오프라인", both: "온·오프라인" },
+  urgency: { now: "즉시", weeks2: "2주 안", claim: "청구 전" },
+  importance: { required: "필수", key: "중요", support: "참고" },
+  roles: { health: "보건교사", homeroom: "담임교사", subject: "교과·전담교사", special: "특수교사", nutrition: "영양교사", counselor: "전문상담교사", librarian: "사서교사", kinder: "유치원 교사", manager: "교감·교장", head: "부장교사", contract: "기간제 교원" },
+  deathTypes: { suicide: "극단적 선택", disease: "과로·질병", accident: "사고", other: "기타·미상" },
+  schoolTypes: { public: "공립", national: "국립", private: "사립" },
+  schoolKinds: { public: "국공립", private: "사립" },
+  status: {
+    first: { todo: "시작 전", doing: "진행 중", done: "완료", blocked: "막힘" },
+    item: { none: "미요청", requested: "요청함", secured: "확보", refused: "거부·없음" },
+    issue: { open: "확인 전", answered: "확인됨" },
+  },
+};
+/* 구역별로 고칠 수 있는 칸 */
+var EV_FORM_KEYS = {
+  first: ["title", "detail", "actor", "howTo", "whyNow", "legalRef", "caseNote"],
+  item: ["title", "detail", "channel", "urgency", "importance", "proves", "howTo", "legalRef", "caseNote"],
+  issue: ["title", "proves", "caseNote"],
+};
+
+function evL() { return (evData && evData.labels) || EV_FALLBACK_LABELS; }
+function evStatusGroup(section) { return section === "first" ? "first" : section === "issue" ? "issue" : "item"; }
+function evUnwrap(r) { return (r && r.data && r.data.data) || (r && r.data) || {}; }
+function evToday() { return new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10); }
+function evDaysLeft(d) {
+  if (!d) return null;
+  return Math.round((Date.parse(d + "T00:00:00Z") - Date.parse(evToday() + "T00:00:00Z")) / 86400000);
+}
+function evFmtPhone(p) {
+  const d = String(p || "").replace(/\D/g, "");
+  if (d.length === 11) return d.slice(0, 3) + "-" + d.slice(3, 7) + "-" + d.slice(7);
+  if (d.length === 10) return d.slice(0, 3) + "-" + d.slice(3, 6) + "-" + d.slice(6);
+  return String(p || "");
+}
+function evRows(section) { return ((evData && evData.rows) || []).filter(r => r.section === section); }
+function evFindRow(id) { return ((evData && evData.rows) || []).find(r => r.id === id); }
+function evCounts(section) {
+  const rows = evRows(section);
+  const app = rows.filter(r => r.applicable);
+  const done = app.filter(r => r.status === "secured" || r.status === "done" || r.status === "answered").length;
+  return { total: app.length, na: rows.length - app.length, done };
+}
+function evOpt(map, cur) {
+  return Object.entries(map || {}).map(([k, v]) => `<option value="${k}"${cur === k ? " selected" : ""}>${escapeHtml(v)}</option>`).join("");
+}
+
+function renderTabEvidence() {
+  return `<div class="tab-panel" id="tab-evidence-panel" style="display:none"><div id="evArea"><div class="list-loading">불러오는 중…</div></div></div>`;
+}
+function evClearPoll() { if (evPollTimer) { clearInterval(evPollTimer); evPollTimer = null; } }
+
+async function loadEvidence(opts) {
+  opts = opts || {};
+  const area = document.getElementById("evArea");
+  if (!area || !currentCaseId) return;
+  const caseAt = currentCaseId;
+  if (!opts.silent) area.innerHTML = '<div class="list-loading">불러오는 중…</div>';
+  try {
+    const r = await apiFetch(`/api/admin-martyrdom-evidence?caseId=${caseAt}`);
+    if (Number(caseAt) !== Number(currentCaseId)) return;   // 그사이 다른 사건으로 바뀜
+    if (!r.ok) {
+      const nm = r.needsMigration || (r.data && r.data.needsMigration);
+      area.innerHTML = `<div class="alert-banner">${escapeHtml(r.error || "필요 자료를 불러오지 못했습니다")}</div>` +
+        (nm ? `<p class="ev-h-desc" style="margin-top:8px">관리자로 로그인한 상태에서 주소창에 <b>https://tbfa.co.kr/api/migrate-martyrdom-evidence?run=1</b> 을 한 번 열면 표가 만들어집니다.</p>` : "");
+      return;
+    }
+    evData = evUnwrap(r);
+    renderEvidence();
+    if (evData.plan && evData.plan.status === "processing" && !evPollTimer) evStartPoll();
+  } catch (e) {
+    if (e.message !== "auth") area.innerHTML = '<div class="alert-banner">필요 자료를 불러오지 못했습니다</div>';
+  }
+}
+
+function evStartPoll() {
+  evClearPoll();
+  evPollTries = 0;
+  const caseAt = currentCaseId;
+  evPollTimer = setInterval(async () => {
+    evPollTries++;
+    if (evPollTries > 72 || Number(currentCaseId) !== Number(caseAt)) { evClearPoll(); return; }   // 최대 6분
+    try {
+      const r = await apiFetch(`/api/admin-martyrdom-evidence?caseId=${caseAt}`);
+      if (!r.ok) return;
+      const d = evUnwrap(r);
+      if (d.plan && d.plan.status !== "processing") {
+        evClearPoll();
+        if (Number(currentCaseId) !== Number(caseAt)) return;
+        evData = d;
+        renderEvidence();
+        if (d.plan.status === "ready") toast(d.plan.aiOk === false ? "필요 자료를 채웠습니다(AI 맞춤은 실패 — 기준표 항목만)" : "필요 자료 분석이 끝났습니다");
+        else toast("필요 자료 분석이 멈췄습니다 — 다시 시도해 주세요", "error");
+      }
+    } catch (_) { /* 다음 차례에 다시 */ }
+  }, 5000);
+}
+
+function renderEvidence() {
+  const area = document.getElementById("evArea");
+  if (!area || !evData) return;
+  const L = evL();
+  const p = evData.profile || {};
+  const plan = evData.plan || {};
+  const hasRows = (evData.rows || []).length > 0;
+  const roles = (p.roles || []).map(r => L.roles[r] || r);
+
+  const head = `<div class="ev-head"><div>
+      <div class="ev-h-title">필요 자료 — 유족·학교·교육청별 확보 목록</div>
+      <div class="ev-h-desc">협의회 기준표에서 이 사건의 직무·사망 유형·학교 구분에 맞는 자료를 빠짐없이 뽑고, AI가 이 사건에 맞게 범위·기간과 «이 사건에서 왜 중요한지»를 붙입니다. 상태·요청일·메모를 적어 진행을 관리하세요.</div>
+    </div></div>`;
+  const profile = `<div class="ev-profile">
+      <span class="m-muted">이 사건 기준</span>
+      ${roles.length ? roles.map(r => `<span class="ev-chip">${escapeHtml(r)}</span>`).join("") : `<span class="ev-chip ev-chip-empty">직무 미정</span>`}
+      <span class="ev-chip">${escapeHtml(p.deathType ? (L.deathTypes[p.deathType] || p.deathType) : "사망 유형 미정")}</span>
+      <span class="ev-chip">${escapeHtml(p.schoolType ? (L.schoolTypes[p.schoolType] || p.schoolType) : "학교 구분 미정")}</span>
+      <span class="m-muted">직위: ${escapeHtml((evData.case && evData.case.position) || "-")}</span>
+      ${plan.status === "processing" ? "" : `<button class="btn-xs ${hasRows ? "" : "btn-warn"}" onclick="evOpenProfile()">${hasRows ? "조건 바꾸기·다시 분석" : "조건 확인하고 분석"}</button>`}
+    </div>`;
+
+  let state = "";
+  if (plan.status === "processing") {
+    state = `<div class="ev-processing">⏳ 필요 자료를 분석하고 있습니다(보통 1~3분). 끝나면 자동으로 표시됩니다.</div>`;
+  } else if (plan.status === "stale" || plan.status === "failed") {
+    state = `<div class="alert-banner">지난 분석이 끝나지 못했습니다${plan.failNote ? " — " + escapeHtml(plan.failNote) : ""}. [조건 바꾸기·다시 분석]을 눌러 다시 시도해 주세요.</div>`;
+  }
+  if (plan.status === "ready" || (hasRows && plan.status !== "processing")) {
+    const c = plan.counts || {};
+    let done = 0, total = 0;
+    ["first", "school", "office", "family"].forEach(s => { const x = evCounts(s); done += x.done; total += x.total; });
+    state += `<div class="ev-status-line">마지막 분석 ${plan.createdAt ? mFmtDT(plan.createdAt) : "-"} · 항목 ${c.total != null ? c.total : (evData.rows || []).length}개`
+      + (c.catalog != null ? ` (기준표 ${c.catalog} · AI 추가 ${c.ai || 0} · 직접 추가 ${c.manual || 0}, AI 맞춤 ${c.aiTailored || 0})` : "")
+      + ` · <b>진행 ${done}/${total}</b> (확보·완료)</div>`;
+    if (plan.aiOk === false) state += `<div class="alert-banner" style="margin-bottom:10px">AI 맞춤이 실패해 기준표 항목만 보여 줍니다. 잠시 뒤 [조건 바꾸기·다시 분석]을 눌러 보세요.${plan.aiError ? " (" + escapeHtml(plan.aiError) + ")" : ""}</div>`;
+    if (plan.summary) state += `<div class="ev-summary"><b>AI 요약</b> — ${escapeHtml(plan.summary)}<div class="m-muted" style="margin-top:4px">AI 생성 — 운영자 검토용입니다. 날짜·사실은 원자료로 확인하세요.</div></div>`;
+  }
+
+  if (!hasRows) {
+    area.innerHTML = head + profile + state + (plan.status === "processing" ? "" :
+      emptyHint("아직 필요 자료 목록이 없습니다", "[조건 확인하고 분석]을 누르면 직무·사망 유형·학교 구분에 맞는 자료를 기준표에서 빠짐없이 뽑고, AI가 이 사건에 맞게 구체화합니다."));
+    return;
+  }
+
+  const tools = `<div class="ev-tools">
+      <button class="btn-xs" onclick="evExportExcel('all')">엑셀 내려받기(전체·내부용)</button>
+      <button class="btn-xs" onclick="evExportExcel('school')">학교용 목록</button>
+      <button class="btn-xs" onclick="evExportExcel('office')">교육청용 목록</button>
+      <button class="btn-xs btn-warn" onclick="evOpenLetter('school')">요청서 초안 — 학교장</button>
+      <button class="btn-xs btn-warn" onclick="evOpenLetter('office')">요청서 초안 — 교육감</button>
+      <button class="btn-xs" onclick="evOpenRowForm(null)">+ 항목 추가</button>
+      <button class="btn-xs btn-secondary" onclick="evOpenCatalog()">기준표 관리</button>
+    </div>`;
+  const subs = `<div class="ev-subtabs">${EV_SUBS.map(s => {
+      const n = s === "guide" ? (evData.guide || []).length : evCounts(s).total;
+      const x = (s === "guide" || s === "issue") ? null : evCounts(s);
+      return `<button class="ev-subtab${evSub === s ? " active" : ""}" onclick="evSetSub('${s}')">${escapeHtml(L.sections[s])}<span class="n">${n}${x && x.done ? " · 완료 " + x.done : ""}</span></button>`;
+    }).join("")}</div>`;
+  let body = "";
+  if (evSub === "guide") body = evRenderGuide();
+  else if (evSub === "issue") body = evRenderIssues();
+  else if (evSub === "first") body = evRenderFirst();
+  else body = evRenderItems(evSub);
+  area.innerHTML = head + profile + state + tools + subs + body;
+}
+
+function evFiltersHtml(section) {
+  const L = evL();
+  const g = evStatusGroup(section);
+  const na = evCounts(section).na;
+  const item = section !== "first" && section !== "issue";
+  return `<div class="ev-filters">
+    ${item ? `<select onchange="evSetFilter('channel', this.value)"><option value="">구분 전체</option>${evOpt(L.channels, evFilter.channel)}</select>
+    <select onchange="evSetFilter('urgency', this.value)"><option value="">긴급도 전체</option>${evOpt(L.urgency, evFilter.urgency)}</select>` : ""}
+    <select onchange="evSetFilter('status', this.value)"><option value="">상태 전체</option>${evOpt(L.status[g], evFilter.status)}</select>
+    ${na ? `<label class="ev-na-toggle"><input type="checkbox" ${evFilter.showNA ? "checked" : ""} onchange="evSetFilter('showNA', this.checked)"> 해당 없음 ${na}개 보기</label>` : ""}
+  </div>`;
+}
+function evFiltered(section) {
+  const item = section !== "first" && section !== "issue";
+  return evRows(section).filter(r => {
+    if (!r.applicable && !evFilter.showNA) return false;
+    if (item && evFilter.channel && r.channel !== evFilter.channel) return false;
+    if (item && evFilter.urgency && r.urgency !== evFilter.urgency) return false;
+    if (evFilter.status && r.status !== evFilter.status) return false;
+    return true;
+  });
+}
+function evBadges(r) {
+  const L = evL();
+  let b = "";
+  if (r.importance && r.section !== "first" && r.section !== "issue") b += `<span class="ev-badge ev-b-${escapeHtml(r.importance)}">${escapeHtml(L.importance[r.importance] || r.importance)}</span>`;
+  if (r.origin === "ai") b += `<span class="ev-badge ev-b-ai">AI 추가</span>`;
+  if (r.origin === "manual") b += `<span class="ev-badge ev-b-manual">직접 추가</span>`;
+  if (r.edited && r.origin !== "manual") b += `<span class="ev-badge ev-b-edited">고침</span>`;
+  if (!r.applicable) b += `<span class="ev-badge ev-b-support">해당 없음</span>`;
+  return b;
+}
+function evStatusSelect(r) {
+  const map = evL().status[evStatusGroup(r.section)] || {};
+  return `<select class="ev-sel ev-st-${escapeHtml(r.status)}" onchange="evSetStatus(${r.id}, this.value)">${evOpt(map, r.status)}</select>`;
+}
+function evDueHtml(r) {
+  if (!r.dueDate) return "";
+  const left = evDaysLeft(r.dueDate);
+  const doneish = r.status === "secured" || r.status === "done";
+  const cls = doneish ? "" : left < 0 ? " late" : left <= 7 ? " soon" : "";
+  const tag = left === 0 ? "오늘" : left > 0 ? `D-${left}` : `${-left}일 지남`;
+  return `<span class="ev-due${cls}">${escapeHtml(r.dueDate)}<br><small>${tag}</small></span>`;
+}
+function evTextCell(r, field) {
+  const v = r[field] || "";
+  return `<div class="ev-memo${v ? "" : " empty"}" onclick="evEditText(${r.id}, '${field}')" title="눌러서 적기">${v ? escapeHtml(v) : "＋ 적기"}</div>`;
+}
+function evMainCell(r) {
+  const lines = [`<div class="ev-title">${escapeHtml(r.title)}${evBadges(r)}</div>`];
+  if (r.detail) lines.push(`<div class="ev-detail">${escapeHtml(r.detail)}</div>`);
+  if (r.section === "first" && r.whyNow) lines.push(`<div class="ev-detail"><b>왜 지금</b> ${escapeHtml(r.whyNow)}</div>`);
+  if (r.caseNote) lines.push(`<div class="ev-note">이 사건에서: ${escapeHtml(r.caseNote)}</div>`);
+  if (r.docs && r.docs.length) lines.push(`<div class="ev-docs">올린 자료에 있을 수 있음: ${r.docs.map(d => escapeHtml(d.name)).join(", ")}</div>`);
+  lines.push(evMoreBlock(r));
+  return lines.join("");
+}
+function evMoreBlock(r) {
+  const open = !!evOpen[r.id];
+  const btn = `<button class="ev-more" onclick="evToggle(${r.id})">${open ? "접기 ▴" : "자세히 ▾"}</button>`;
+  if (!open) return btn;
+  const lines = [];
+  if (r.proves) lines.push(`<div><b>${r.section === "issue" ? "왜 중요한가" : "무엇을 입증하나"}</b> ${escapeHtml(r.proves)}</div>`);
+  if (r.howTo) lines.push(`<div><b>${r.section === "first" ? "어떻게" : "요청 방법·근거"}</b> ${escapeHtml(r.howTo)}</div>`);
+  if (r.legalRef) lines.push(`<div><b>근거</b> ${escapeHtml(r.legalRef)}</div>`);
+  if (r.code) lines.push(`<div class="m-muted">기준표 ${escapeHtml(r.code)}</div>`);
+  const acts = [`<button class="btn-xs" onclick="evOpenRowForm(${r.id})">고치기</button>`];
+  if (r.dueDate) acts.push(`<button class="btn-xs" onclick="evToDeadline(${r.id})">⑤ 기한에 등록</button>`);
+  acts.push(`<button class="btn-xs" onclick="evSetApplicable(${r.id}, ${r.applicable ? "false" : "true"})">${r.applicable ? "해당 없음으로" : "해당 있음으로"}</button>`);
+  if (r.origin !== "catalog") acts.push(`<button class="btn-xs btn-danger" onclick="evDeleteRow(${r.id})">지우기</button>`);
+  return btn + `<div class="ev-extra">${lines.join("")}<div class="mandate-btns">${acts.join(" ")}</div></div>`;
+}
+function evEmptyRows(section) {
+  if (!evRows(section).length) return emptyHint("이 칸에는 항목이 없습니다", "[+ 항목 추가]로 직접 넣을 수 있습니다.");
+  return emptyHint("조건에 맞는 항목이 없습니다", "위 거르기를 바꿔 보세요.");
+}
+
+function evRenderItems(section) {
+  const L = evL();
+  const rows = evFiltered(section);
+  const filters = evFiltersHtml(section);
+  if (!rows.length) return filters + evEmptyRows(section);
+  return filters + `<div class="ev-table-wrap"><table class="ev-table"><thead><tr>
+      <th>번호</th><th>자료</th><th>구분</th><th>긴급도</th><th>상태</th><th>요청일</th><th>기한</th><th>메모</th>
+    </tr></thead><tbody>${rows.map(r => `<tr class="ev-row${r.applicable ? "" : " ev-na"}" id="evrow-${r.id}">
+      <td class="ev-no">${r.seq}</td>
+      <td class="ev-main">${evMainCell(r)}</td>
+      <td class="ev-ch-${escapeHtml(r.channel)}">${escapeHtml(L.channels[r.channel] || "-")}</td>
+      <td class="ev-ur-${escapeHtml(r.urgency)}">${escapeHtml(L.urgency[r.urgency] || "-")}</td>
+      <td>${evStatusSelect(r)}</td>
+      <td><input type="date" class="ev-date" value="${escapeHtml(r.requestedAt || "")}" onchange="evSetDate(${r.id}, this.value)"></td>
+      <td>${evDueHtml(r)}</td>
+      <td>${evTextCell(r, "memo")}</td>
+    </tr>`).join("")}</tbody></table></div>`;
+}
+
+function evRenderFirst() {
+  const rows = evFiltered("first");
+  const filters = evFiltersHtml("first");
+  if (!rows.length) return filters + evEmptyRows("first");
+  return filters + `<div class="ev-table-wrap"><table class="ev-table"><thead><tr>
+      <th>순서</th><th>할 일</th><th>누가 → 누구에게</th><th>상태</th><th>한 날</th><th>기한</th><th>메모</th>
+    </tr></thead><tbody>${rows.map(r => `<tr class="ev-row${r.applicable ? "" : " ev-na"}" id="evrow-${r.id}">
+      <td class="ev-no">${r.seq}</td>
+      <td class="ev-main">${evMainCell(r)}</td>
+      <td class="ev-actor">${escapeHtml(r.actor || "-")}</td>
+      <td>${evStatusSelect(r)}</td>
+      <td><input type="date" class="ev-date" value="${escapeHtml(r.requestedAt || "")}" onchange="evSetDate(${r.id}, this.value)"></td>
+      <td>${evDueHtml(r)}</td>
+      <td>${evTextCell(r, "memo")}</td>
+    </tr>`).join("")}</tbody></table></div>`;
+}
+
+function evRenderIssues() {
+  const rows = evFiltered("issue");
+  const filters = evFiltersHtml("issue");
+  if (!rows.length) return filters + evEmptyRows("issue");
+  return filters + `<div class="ev-table-wrap"><table class="ev-table"><thead><tr>
+      <th>번호</th><th>질문</th><th>답이 있는 자료</th><th>확인 결과</th><th>상태</th>
+    </tr></thead><tbody>${rows.map(r => `<tr class="ev-row${r.applicable ? "" : " ev-na"}" id="evrow-${r.id}">
+      <td class="ev-no">${r.seq}</td>
+      <td class="ev-main">${evMainCell(r)}</td>
+      <td class="ev-refs">${(r.refs || []).map(x => `<a onclick="evJump(${x.id})">${escapeHtml(x.label)}</a>`).join("") || '<span class="m-muted">-</span>'}</td>
+      <td>${evTextCell(r, "answer")}</td>
+      <td>${evStatusSelect(r)}</td>
+    </tr>`).join("")}</tbody></table></div>`;
+}
+
+function evRenderGuide() {
+  const g = (evData && evData.guide) || [];
+  if (!g.length) return emptyHint("안내가 없습니다", "기준표 관리에서 «안내» 항목을 추가할 수 있습니다.");
+  return g.map(x => `<div class="ev-guide-card"><h4>${escapeHtml(x.title)}</h4><p>${escapeHtml(x.detail)}</p>${x.legalRef ? `<div class="ref">근거: ${escapeHtml(x.legalRef)}</div>` : ""}</div>`).join("");
+}
+
+/* ── 조작 ── */
+function evSetSub(s) { evSub = s; evFilter.status = ""; renderEvidence(); }
+function evSetFilter(k, v) { evFilter[k] = v; renderEvidence(); }
+function evToggle(id) { evOpen[id] = !evOpen[id]; renderEvidence(); }
+function evJump(rowId) {
+  const r = evFindRow(rowId);
+  if (!r) return;
+  evSub = r.section;
+  evFilter = { channel: "", urgency: "", status: "", showNA: true };
+  renderEvidence();
+  setTimeout(() => {
+    const tr = document.getElementById("evrow-" + rowId);
+    if (tr) { tr.scrollIntoView({ behavior: "smooth", block: "center" }); tr.classList.add("ev-flash"); }
+  }, 60);
+}
+
+async function evPatch(id, patch, okMsg) {
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-evidence", { method: "POST", body: { action: "updateRow", id, patch } });
+    if (!r.ok) { toast(r.error || "저장하지 못했습니다", "error"); renderEvidence(); return false; }
+    const row = evFindRow(id);
+    if (row) {
+      Object.assign(row, patch);
+      const d = evUnwrap(r);
+      if (d && d.edited) row.edited = true;
+    }
+    if (okMsg) toast(okMsg);
+    return true;
+  } catch (e) { if (e.message !== "auth") toast("저장 오류", "error"); return false; }
+}
+async function evSetStatus(id, v) {
+  const row = evFindRow(id);
+  const patch = { status: v };
+  if ((v === "requested" || v === "doing" || v === "done") && row && !row.requestedAt) patch.requestedAt = evToday();
+  if (await evPatch(id, patch)) renderEvidence();
+}
+async function evSetDate(id, v) { await evPatch(id, { requestedAt: v || null }); }
+async function evSetApplicable(id, v) {
+  if (await evPatch(id, { applicable: v }, v ? "해당 있음으로 바꿨습니다" : "해당 없음으로 표시했습니다(다시 분석해도 유지)")) renderEvidence();
+}
+async function evDeleteRow(id) {
+  if (!confirm("이 항목을 지울까요?")) return;
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-evidence", { method: "POST", body: { action: "deleteRow", id } });
+    if (!r.ok) { toast(r.error || "지우지 못했습니다", "error"); return; }
+    toast(r.message || "지웠습니다");
+    await loadEvidence({ silent: true });
+  } catch (e) { if (e.message !== "auth") toast("삭제 오류", "error"); }
+}
+async function evToDeadline(id) {
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-evidence", { method: "POST", body: { action: "toDeadline", id } });
+    if (!r.ok) { toast(r.error || "기한에 등록하지 못했습니다", "error"); return; }
+    toast(r.message || "⑤ 기한에 등록했습니다");
+    try {
+      const dl = await apiDeadlines(currentCaseId);
+      caseDeadlines = (dl && (dl.deadlines || (dl.data && dl.data.deadlines) || dl.items)) || caseDeadlines;
+      refreshDeadlinesPanel();
+    } catch (_) { /* 기한 탭은 다음에 열 때 갱신 */ }
+  } catch (e) { if (e.message !== "auth") toast("기한 등록 오류", "error"); }
+}
+
+/* ── 창(모달) 공용 ── */
+function evOverlay() {
+  let el = document.getElementById("evOverlay");
+  if (!el) { el = document.createElement("div"); el.id = "evOverlay"; el.className = "modal-overlay"; document.body.appendChild(el); }
+  return el;
+}
+function evCloseModal() { const el = document.getElementById("evOverlay"); if (el) el.style.display = "none"; }
+
+function evEditText(id, field) {
+  const r = evFindRow(id);
+  if (!r) return;
+  const label = field === "answer" ? "확인 결과" : "메모";
+  const el = evOverlay();
+  el.innerHTML = `<div class="modal-box">
+    <div class="modal-title"><strong>${label} — ${escapeHtml(String(r.title).slice(0, 50))}</strong><button class="modal-close" onclick="evCloseModal()">&times;</button></div>
+    <div class="form-row"><textarea id="ev_text" style="min-height:150px">${escapeHtml(r[field] || "")}</textarea></div>
+    ${field === "answer" ? `<p class="mf-note">확인 결과를 적으면 상태가 «확인됨»으로 바뀝니다.</p>` : ""}
+    <div class="modal-footer"><button class="btn-modal-cancel" onclick="evCloseModal()">취소</button><button class="btn" onclick="evSaveText(${id}, '${field}')">저장</button></div>
+  </div>`;
+  el.style.display = "flex";
+  setTimeout(() => { const t = document.getElementById("ev_text"); if (t) t.focus(); }, 30);
+}
+async function evSaveText(id, field) {
+  const t = document.getElementById("ev_text");
+  const v = t ? t.value : "";
+  const patch = {};
+  patch[field] = v;
+  const r = evFindRow(id);
+  if (field === "answer" && v.trim() && r && r.status === "open") patch.status = "answered";
+  if (await evPatch(id, patch, "저장했습니다")) { evCloseModal(); renderEvidence(); }
+}
+
+/* ── 항목 추가·고치기 ── */
+function evOpenRowForm(id, prefill) {
+  const L = evL();
+  const r = id ? evFindRow(id) : null;
+  const base = { section: (evSub === "guide" ? "family" : evSub), title: "", detail: "", channel: "offline", urgency: "weeks2", importance: "key", proves: "", howTo: "", legalRef: "", actor: "", whyNow: "", caseNote: "" };
+  const d = r || Object.assign(base, prefill || {});
+  evFormSection = d.section;
+  const el = evOverlay();
+  el.innerHTML = `<div class="modal-box">
+    <div class="modal-title"><strong>${r ? "항목 고치기" : "항목 추가"}</strong><button class="modal-close" onclick="evCloseModal()">&times;</button></div>
+    ${r && r.origin === "catalog" ? `<p class="mf-note">이 사건에서만 바뀝니다(기준표는 그대로). 고친 칸은 다시 분석해도 AI가 덮어쓰지 않습니다.</p>` : ""}
+    <div class="ev-form-grid">
+      ${r ? "" : `<div class="form-row full"><label>구역</label><select id="evf_section" onchange="evFormSection=this.value;evFormToggle()">${["first", "school", "office", "family", "issue"].map(s => `<option value="${s}"${d.section === s ? " selected" : ""}>${escapeHtml(L.sections[s])}</option>`).join("")}</select></div>`}
+      <div class="form-row full"><label>제목 (자료·할 일·질문) *</label><input id="evf_title" value="${escapeHtml(d.title)}"></div>
+      <div class="form-row full evf-k-detail"><label>범위·기간·대상 (학교·교육청에 그대로 보낼 수 있는 표현)</label><textarea id="evf_detail" style="min-height:56px">${escapeHtml(d.detail)}</textarea></div>
+      <div class="form-row evf-k-channel"><label>구분</label><select id="evf_channel">${evOpt(L.channels, d.channel || "offline")}</select></div>
+      <div class="form-row evf-k-urgency"><label>긴급도</label><select id="evf_urgency">${evOpt(L.urgency, d.urgency || "weeks2")}</select></div>
+      <div class="form-row evf-k-importance"><label>중요도</label><select id="evf_importance">${evOpt(L.importance, d.importance || "key")}</select></div>
+      <div class="form-row full evf-k-actor"><label>누가 → 누구에게</label><input id="evf_actor" value="${escapeHtml(d.actor)}"></div>
+      <div class="form-row full evf-k-proves"><label>무엇을 입증하나 / (쟁점이면) 왜 중요한가</label><textarea id="evf_proves" style="min-height:48px">${escapeHtml(d.proves)}</textarea></div>
+      <div class="form-row full evf-k-howTo"><label>어떻게 / 요청 방법·근거</label><textarea id="evf_howTo" style="min-height:48px">${escapeHtml(d.howTo)}</textarea></div>
+      <div class="form-row full evf-k-whyNow"><label>왜 지금</label><textarea id="evf_whyNow" style="min-height:44px">${escapeHtml(d.whyNow)}</textarea></div>
+      <div class="form-row full evf-k-legalRef"><label>근거 법령</label><input id="evf_legalRef" value="${escapeHtml(d.legalRef)}"></div>
+      <div class="form-row full evf-k-caseNote"><label>이 사건에서 (내부용 — 학교용·교육청용 목록과 요청서에는 빠짐)</label><textarea id="evf_caseNote" style="min-height:48px">${escapeHtml(d.caseNote)}</textarea></div>
+      ${r ? `<div class="form-row"><label>기한</label><input type="date" id="evf_due" value="${escapeHtml(r.dueDate || "")}"></div>` : ""}
+    </div>
+    <div class="modal-footer"><button class="btn-modal-cancel" onclick="evCloseModal()">취소</button><button class="btn" onclick="evSaveRowForm(${r ? r.id : "null"})">저장</button></div>
+  </div>`;
+  el.style.display = "flex";
+  evFormToggle();
+}
+function evFormKeys(section) { return EV_FORM_KEYS[evStatusGroup(section) === "item" ? "item" : section] || EV_FORM_KEYS.item; }
+function evFormToggle() {
+  const keys = evFormKeys(evFormSection);
+  ["detail", "channel", "urgency", "importance", "actor", "proves", "howTo", "whyNow", "legalRef", "caseNote"].forEach(k => {
+    document.querySelectorAll(".evf-k-" + k).forEach(n => { n.style.display = keys.includes(k) ? "" : "none"; });
+  });
+}
+async function evSaveRowForm(id) {
+  const val = k => { const e = document.getElementById("evf_" + k); return e ? e.value : undefined; };
+  const keys = evFormKeys(evFormSection);
+  const row = {};
+  keys.forEach(k => { const v = val(k); if (v !== undefined) row[k] = v; });
+  if (!String(row.title || "").trim()) { toast("제목을 입력하세요", "error"); return; }
+  try {
+    let r;
+    if (id) {
+      const cur = evFindRow(id) || {};
+      const patch = {};
+      Object.keys(row).forEach(k => { if (String(row[k]) !== String(cur[k] || "")) patch[k] = row[k]; });
+      const due = val("due");
+      if (due !== undefined && due !== (cur.dueDate || "")) patch.dueDate = due || null;
+      if (!Object.keys(patch).length) { evCloseModal(); return; }
+      r = await apiFetch("/api/admin-martyrdom-evidence", { method: "POST", body: { action: "updateRow", id, patch } });
+    } else {
+      row.section = evFormSection;
+      r = await apiFetch("/api/admin-martyrdom-evidence", { method: "POST", body: { action: "addRow", caseId: currentCaseId, row } });
+    }
+    if (!r.ok) { toast(r.error || "저장하지 못했습니다", "error"); return; }
+    toast(r.message || "저장했습니다");
+    evCloseModal();
+    if (!id) evSub = evFormSection;
+    await loadEvidence({ silent: true });
+  } catch (e) { if (e.message !== "auth") toast("저장 오류", "error"); }
+}
+/* ③ 분석의 «부족 자료» → 필요 자료로 */
+function evGuessSection(t) {
+  t = String(t || "");
+  if (/교육청|교육지원청|교권보호위원회|감사관|인사기록/.test(t)) return "office";
+  if (/학교|교감|교장|NEIS|나이스|에듀파인|메신저|CCTV|복무|회의록|업무분장|학부모|담임|교무/.test(t)) return "school";
+  return "family";
+}
+function evAddFromMissing(title) {
+  evOpenRowForm(null, { title: title, section: evGuessSection(title), urgency: "weeks2", importance: "key" });
+}
+
+/* ── 분석 조건·시작 ── */
+function evOpenProfile() {
+  const L = evL();
+  const p = (evData && evData.profile) || {};
+  const det = (evData && evData.detectedRoles) || [];
+  const roles = (p.roles && p.roles.length) ? p.roles : det;
+  const dt = p.deathType || (evData && evData.guessedDeathType) || "";
+  const st = p.schoolType || "public";
+  const pos = (evData && evData.case && evData.case.position) || "-";
+  const el = evOverlay();
+  el.innerHTML = `<div class="modal-box">
+    <div class="modal-title"><strong>필요 자료 분석 조건</strong><button class="modal-close" onclick="evCloseModal()">&times;</button></div>
+    <p class="mf-note">조건에 따라 기준표에서 뽑는 자료가 달라집니다. 직위 «${escapeHtml(pos)}»와 사건 자료에서 짐작한 값을 미리 골라 두었으니 확인해 주세요.</p>
+    <div class="form-row"><label>직무 (여러 개 고를 수 있음)</label><div class="ev-checks">${Object.entries(L.roles).map(([k, v]) => `<label><input type="checkbox" class="evp_role" value="${k}"${roles.includes(k) ? " checked" : ""}> ${escapeHtml(v)}</label>`).join("")}</div></div>
+    <div class="form-row"><label>사망 유형 *</label><select id="evp_death"><option value="">고르세요</option>${evOpt(L.deathTypes, dt)}</select></div>
+    <div class="form-row"><label>학교 구분 *</label><select id="evp_school">${evOpt(L.schoolTypes, st)}</select></div>
+    <p class="mf-note">다시 분석해도 이미 적은 상태·요청일·메모·확인 결과, «해당 없음» 표시, 직접 고친 글은 그대로 남습니다. AI가 추가한 항목 가운데 손대지 않은 것만 새로 만듭니다. AI 맞춤에는 보통 1~3분 걸립니다.</p>
+    <div class="modal-footer"><button class="btn-modal-cancel" onclick="evCloseModal()">취소</button><button class="btn" onclick="evStartGenerate()">분석 시작</button></div>
+  </div>`;
+  el.style.display = "flex";
+}
+async function evStartGenerate() {
+  const roles = Array.from(document.querySelectorAll(".evp_role:checked")).map(x => x.value);
+  const deathType = (document.getElementById("evp_death") || {}).value || "";
+  const schoolType = (document.getElementById("evp_school") || {}).value || "";
+  if (!deathType) { toast("사망 유형을 골라 주세요", "error"); return; }
+  if (!roles.length && !confirm("직무를 하나도 고르지 않았습니다. 모든 사건에 공통인 항목만 뽑을까요?")) return;
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-evidence", { method: "POST", body: { action: "generate", caseId: currentCaseId, profile: { roles, deathType, schoolType } } });
+    if (!r.ok) { toast(r.error || "분석을 시작하지 못했습니다", "error"); return; }
+    evCloseModal();
+    toast(r.message || "분석을 시작했습니다");
+    if (evData) {
+      evData.plan = Object.assign({}, evData.plan || {}, { status: "processing" });
+      evData.profile = { roles, deathType, schoolType };
+      renderEvidence();
+    }
+    evStartPoll();
+  } catch (e) { if (e.message !== "auth") toast("분석 시작 오류", "error"); }
+}
+
+/* ── 기준표 관리 ── */
+async function evOpenCatalog() {
+  const el = evOverlay();
+  el.innerHTML = `<div class="modal-box ev-wide"><div class="list-loading">기준표 불러오는 중…</div></div>`;
+  el.style.display = "flex";
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-evidence?catalog=1");
+    if (!r.ok) {
+      el.innerHTML = `<div class="modal-box"><div class="alert-banner">${escapeHtml(r.error || "기준표를 불러오지 못했습니다")}</div><div class="modal-footer"><button class="btn-modal-cancel" onclick="evCloseModal()">닫기</button></div></div>`;
+      return;
+    }
+    evCatalog = evUnwrap(r);
+    evRenderCatalog();
+  } catch (e) { if (e.message !== "auth") toast("기준표 불러오기 오류", "error"); }
+}
+function evCatLabels() { return (evCatalog && evCatalog.labels) || evL(); }
+function evRenderCatalog() {
+  const el = evOverlay();
+  const L = evCatLabels();
+  const items = (evCatalog && evCatalog.items) || [];
+  const canEdit = !!(evCatalog && evCatalog.canEdit);
+  el.innerHTML = `<div class="modal-box ev-wide">
+    <div class="modal-title"><strong>필요 자료 기준표 (${items.length}개)</strong><button class="modal-close" onclick="evCloseModal()">&times;</button></div>
+    <p class="mf-note">사건마다 이 표에서 직무·사망 유형·학교 구분이 맞는 항목을 빠짐없이 뽑습니다. 조건이 비어 있으면 모든 사건에 들어갑니다. ${canEdit ? "고친 내용은 다음 분석부터 반영됩니다(이미 만든 사건 목록은 [다시 분석] 때 바뀜)." : "고치기는 최고 관리자만 할 수 있습니다."}</p>
+    <div class="ev-filters">
+      <select onchange="evCatFilter.section=this.value;evRenderCatalogRows()"><option value="">구역 전체</option>${evOpt(L.sections, evCatFilter.section)}</select>
+      <input id="evCatQ" placeholder="찾기 (제목·코드)" value="${escapeHtml(evCatFilter.q)}" oninput="evCatFilter.q=this.value;evRenderCatalogRows()" class="ev-cat-q">
+      ${canEdit ? `<button class="btn-xs" onclick="evOpenCatalogForm(null)">+ 기준 항목 추가</button><button class="btn-xs btn-secondary" onclick="evSeedCatalog()">빠진 기본 항목 넣기</button>` : ""}
+    </div>
+    <div class="ev-table-wrap" style="max-height:62vh;overflow:auto"><table class="ev-cat-table"><thead><tr><th>코드</th><th>구역</th><th>제목</th><th>조건</th><th></th></tr></thead><tbody id="evCatBody"></tbody></table></div>
+    <div class="modal-footer"><button class="btn-modal-cancel" onclick="evCloseModal()">닫기</button></div>
+  </div>`;
+  el.style.display = "flex";
+  evRenderCatalogRows();
+}
+function evCatCond(i) {
+  const L = evCatLabels();
+  const a = [];
+  if ((i.roles || []).length) a.push(i.roles.map(r => L.roles[r] || r).join("·"));
+  if ((i.deathTypes || []).length) a.push(i.deathTypes.map(r => L.deathTypes[r] || r).join("·"));
+  if ((i.schoolTypes || []).length) a.push(i.schoolTypes.map(r => (L.schoolKinds || {})[r] || r).join("·"));
+  return a.length ? a.join(" / ") : "모든 사건";
+}
+function evRenderCatalogRows() {
+  const body = document.getElementById("evCatBody");
+  if (!body) return;
+  const L = evCatLabels();
+  const canEdit = !!(evCatalog && evCatalog.canEdit);
+  const q = String(evCatFilter.q || "").trim();
+  const list = ((evCatalog && evCatalog.items) || []).filter(i =>
+    (!evCatFilter.section || i.section === evCatFilter.section) &&
+    (!q || (i.title + " " + i.code + " " + (i.detail || "")).toLowerCase().includes(q.toLowerCase())));
+  body.innerHTML = list.map(i => `<tr class="${i.active ? "" : "ev-cat-off"}">
+      <td class="m-muted">${escapeHtml(i.code)}</td>
+      <td style="white-space:nowrap">${escapeHtml(L.sections[i.section] || i.section)}</td>
+      <td><b>${escapeHtml(i.title)}</b>${i.detail ? `<div class="m-muted">${escapeHtml(String(i.detail).slice(0, 140))}</div>` : ""}</td>
+      <td class="m-muted">${escapeHtml(evCatCond(i))}</td>
+      <td style="white-space:nowrap">${canEdit ? `<button class="btn-xs" onclick="evOpenCatalogForm(${i.id})">고치기</button> <button class="btn-xs ${i.active ? "btn-danger" : ""}" onclick="evCatalogActive(${i.id}, ${i.active ? "false" : "true"})">${i.active ? "끄기" : "켜기"}</button>` : (i.active ? "" : "꺼짐")}</td>
+    </tr>`).join("") || `<tr><td colspan="5" class="m-muted">찾는 항목이 없습니다</td></tr>`;
+}
+function evOpenCatalogForm(id) {
+  const L = evCatLabels();
+  const i = id ? ((evCatalog && evCatalog.items) || []).find(x => x.id === id) : null;
+  const d = i || { code: "", section: "school", title: "", detail: "", channel: "offline", urgency: "weeks2", importance: "key", proves: "", howTo: "", legalRef: "", actor: "", whyNow: "", refs: [], roles: [], deathTypes: [], schoolTypes: [], deadlineDays: null, lookbackDays: null, sortOrder: 0 };
+  const checks = (cls, map, cur) => Object.entries(map).map(([k, v]) => `<label><input type="checkbox" class="${cls}" value="${k}"${(cur || []).includes(k) ? " checked" : ""}> ${escapeHtml(v)}</label>`).join("");
+  const el = evOverlay();
+  el.innerHTML = `<div class="modal-box ev-wide">
+    <div class="modal-title"><strong>${i ? "기준 항목 고치기 — " + escapeHtml(i.code) : "기준 항목 추가"}</strong><button class="modal-close" onclick="evCloseModal()">&times;</button></div>
+    <div class="ev-form-grid">
+      ${i ? "" : `<div class="form-row"><label>코드 (영문·숫자·-, 비우면 자동)</label><input id="evc_code" placeholder="예: S-NEW-ITEM"></div>`}
+      <div class="form-row"><label>구역</label><select id="evc_section">${evOpt(L.sections, d.section)}</select></div>
+      <div class="form-row full"><label>제목 *</label><input id="evc_title" value="${escapeHtml(d.title)}"></div>
+      <div class="form-row full"><label>범위·대상 (안내 항목이면 본문)</label><textarea id="evc_detail" style="min-height:60px">${escapeHtml(d.detail)}</textarea></div>
+      <div class="form-row"><label>구분</label><select id="evc_channel">${evOpt(L.channels, d.channel || "offline")}</select></div>
+      <div class="form-row"><label>긴급도</label><select id="evc_urgency">${evOpt(L.urgency, d.urgency || "weeks2")}</select></div>
+      <div class="form-row"><label>중요도</label><select id="evc_importance">${evOpt(L.importance, d.importance || "key")}</select></div>
+      <div class="form-row"><label>정렬 순서</label><input id="evc_sort" type="number" value="${Number(d.sortOrder) || 0}"></div>
+      <div class="form-row full"><label>무엇을 입증하나 / (쟁점이면) 왜 중요한가</label><textarea id="evc_proves" style="min-height:44px">${escapeHtml(d.proves)}</textarea></div>
+      <div class="form-row full"><label>요청 방법·근거 / (먼저 할 일이면) 어떻게</label><textarea id="evc_howTo" style="min-height:44px">${escapeHtml(d.howTo)}</textarea></div>
+      <div class="form-row full"><label>근거 법령</label><input id="evc_legalRef" value="${escapeHtml(d.legalRef)}"></div>
+      <div class="form-row"><label>(먼저 할 일) 누가 → 누구에게</label><input id="evc_actor" value="${escapeHtml(d.actor)}"></div>
+      <div class="form-row"><label>(쟁점) 답이 있는 자료 코드 — 쉼표로</label><input id="evc_refs" value="${escapeHtml((d.refs || []).join(", "))}"></div>
+      <div class="form-row full"><label>(먼저 할 일) 왜 지금</label><textarea id="evc_whyNow" style="min-height:40px">${escapeHtml(d.whyNow)}</textarea></div>
+      <div class="form-row full"><label>직무 조건 (아무것도 안 고르면 모든 직무)</label><div class="ev-checks">${checks("evc_role", L.roles, d.roles)}</div></div>
+      <div class="form-row full"><label>사망 유형 조건 (안 고르면 모두)</label><div class="ev-checks">${checks("evc_death", L.deathTypes, d.deathTypes)}</div></div>
+      <div class="form-row full"><label>학교 구분 조건 (안 고르면 모두)</label><div class="ev-checks">${checks("evc_school", L.schoolKinds || { public: "국공립", private: "사립" }, d.schoolTypes)}</div></div>
+      <div class="form-row"><label>기한(일) — 사망일 기준</label><input id="evc_deadline" type="number" min="0" value="${d.deadlineDays || ""}" placeholder="예: 30"></div>
+      <div class="form-row"><label>사망 며칠 전 자료부터</label><input id="evc_lookback" type="number" min="0" value="${d.lookbackDays || ""}" placeholder="예: 7"></div>
+    </div>
+    <p class="mf-note">기한은 «사망일 − (며칠 전) + (기한 일수)»로 계산합니다. 예: CCTV는 사망 7일 전 영상부터 30일 보관 → 사망 23일 뒤가 기한.</p>
+    <div class="modal-footer"><button class="btn-modal-cancel" onclick="evRenderCatalog()">뒤로</button><button class="btn" onclick="evSaveCatalogForm(${i ? i.id : "null"})">저장</button></div>
+  </div>`;
+  el.style.display = "flex";
+}
+async function evSaveCatalogForm(id) {
+  const v = k => { const e = document.getElementById("evc_" + k); return e ? e.value : ""; };
+  const pick = cls => Array.from(document.querySelectorAll("." + cls + ":checked")).map(x => x.value);
+  const item = {
+    id: id || undefined, code: v("code"), section: v("section"), title: v("title"), detail: v("detail"), channel: v("channel"),
+    urgency: v("urgency"), importance: v("importance"), sortOrder: Number(v("sort")) || 0, proves: v("proves"), howTo: v("howTo"),
+    legalRef: v("legalRef"), actor: v("actor"), whyNow: v("whyNow"),
+    refs: v("refs").split(",").map(s => s.trim()).filter(Boolean),
+    roles: pick("evc_role"), deathTypes: pick("evc_death"), schoolTypes: pick("evc_school"),
+    deadlineDays: v("deadline") ? Number(v("deadline")) : null, lookbackDays: v("lookback") ? Number(v("lookback")) : null,
+  };
+  if (!String(item.title).trim()) { toast("제목을 입력하세요", "error"); return; }
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-evidence", { method: "POST", body: { action: "catalogSave", item } });
+    if (!r.ok) { toast(r.error || "저장하지 못했습니다", "error"); return; }
+    toast(r.message || "저장했습니다");
+    await evOpenCatalog();
+  } catch (e) { if (e.message !== "auth") toast("저장 오류", "error"); }
+}
+async function evCatalogActive(id, active) {
+  if (!active && !confirm("이 기준 항목을 끌까요? 다음 분석부터 빠집니다(이미 만든 사건 목록은 그대로).")) return;
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-evidence", { method: "POST", body: { action: "catalogActive", id, active } });
+    if (!r.ok) { toast(r.error || "바꾸지 못했습니다", "error"); return; }
+    const it = ((evCatalog && evCatalog.items) || []).find(x => x.id === id);
+    if (it) it.active = active;
+    toast(r.message || "바꿨습니다");
+    evRenderCatalogRows();
+  } catch (e) { if (e.message !== "auth") toast("오류", "error"); }
+}
+async function evSeedCatalog() {
+  if (!confirm("빠진 기본 항목만 다시 넣을까요? 이미 있거나 고친 항목은 그대로 둡니다.")) return;
+  try {
+    const r = await apiFetch("/api/admin-martyrdom-evidence", { method: "POST", body: { action: "catalogSeed" } });
+    if (!r.ok) { toast(r.error || "넣지 못했습니다", "error"); return; }
+    toast(r.message || "확인했습니다");
+    await evOpenCatalog();
+  } catch (e) { if (e.message !== "auth") toast("오류", "error"); }
+}
+
+/* ── 엑셀 내려받기 (SheetJS는 누를 때만 불러옴) ── */
+function evLoadXlsx() {
+  return new Promise((resolve, reject) => {
+    if (window.XLSX) return resolve(window.XLSX);
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
+    s.onload = () => (window.XLSX ? resolve(window.XLSX) : reject(new Error("xlsx")));
+    s.onerror = () => reject(new Error("xlsx"));
+    document.head.appendChild(s);
+  });
+}
+function evExternalRows(section) {
+  return evRows(section).filter(r => r.applicable && (r.status === "none" || r.status === "requested"));
+}
+async function evExportExcel(kind) {
+  if (!evData || !(evData.rows || []).length) { toast("먼저 [조건 확인하고 분석]을 실행하세요", "error"); return; }
+  let XLSX;
+  try { XLSX = await evLoadXlsx(); } catch (_) { toast("엑셀 도구를 불러오지 못했습니다. 잠시 뒤 다시 눌러 주세요", "error"); return; }
+  const L = evL();
+  const c = evData.case || {};
+  const wb = XLSX.utils.book_new();
+  const st = r => ((L.status[evStatusGroup(r.section)] || {})[r.status]) || r.status;
+  const addSheet = (name, aoa, widths) => {
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws["!cols"] = widths.map(w => ({ wch: w }));
+    XLSX.utils.book_append_sheet(wb, ws, name);
+  };
+  const stamp = evToday().replace(/-/g, "");
+  if (kind === "all") {
+    const title = [`고(故) ${c.deceasedName || ""} 선생님 · ${c.schoolName || ""} · 사망일 ${c.deceasedAt || "-"} — 필요 자료 (${evToday()} 기준 · 내부용)`];
+    addSheet("먼저 할 일", [title, [], ["순서", "할 일", "대상·범위", "누가 → 누구에게", "상태", "어떻게", "왜 지금", "이 사건에서", "기한", "한 날", "메모", "해당"],
+      ...evRows("first").map(r => [r.seq, r.title, r.detail, r.actor, st(r), r.howTo, r.whyNow, r.caseNote, r.dueDate || "", r.requestedAt || "", r.memo, r.applicable ? "" : "해당 없음"])],
+      [6, 30, 36, 26, 9, 46, 40, 40, 11, 11, 30, 9]);
+    ["school", "office", "family"].forEach(sec => {
+      addSheet(L.sections[sec], [title, [], ["번호", "자료", "범위·기간", "구분", "긴급도", "중요도", "상태", "무엇을 입증하나", "요청 방법·근거", "근거 법령", "이 사건에서", "요청일", "기한", "메모", "출처", "해당"],
+        ...evRows(sec).map(r => [r.seq, r.title, r.detail, L.channels[r.channel] || "", L.urgency[r.urgency] || "", L.importance[r.importance] || "", st(r), r.proves, r.howTo, r.legalRef, r.caseNote, r.requestedAt || "", r.dueDate || "", r.memo,
+          r.origin === "ai" ? "AI 추가" : r.origin === "manual" ? "직접 추가" : "기준표", r.applicable ? "" : "해당 없음"])],
+        [6, 36, 38, 9, 8, 7, 9, 38, 42, 26, 42, 11, 11, 30, 9, 9]);
+    });
+    addSheet("확인할 쟁점", [title, [], ["번호", "질문", "답이 있는 자료", "확인 결과", "왜 중요한가", "상태", "메모"],
+      ...evRows("issue").filter(r => r.applicable).map(r => [r.seq, r.title, (r.refs || []).map(x => x.label).join(", "), r.answer, r.proves, st(r), r.memo])],
+      [6, 52, 30, 52, 52, 9, 30]);
+    addSheet("안내", [["항목", "내용", "근거"], ...(evData.guide || []).map(g => [g.title, g.detail, g.legalRef])], [20, 110, 40]);
+    XLSX.writeFile(wb, `필요자료_${c.caseNo || c.id}_${stamp}.xlsx`);
+    return;
+  }
+  /* 학교용·교육청용 — 무엇을 입증하나·이 사건에서·메모·상태 없이 요청 목록만 */
+  const sec = kind === "office" ? "office" : "school";
+  const rows = evExternalRows(sec);
+  if (!rows.length) { toast("보낼 항목이 없습니다(모두 확보했거나 해당 없음)", "error"); return; }
+  const md = (evData.letter && evData.letter.mandate) || null;
+  const who = sec === "office" ? ((md && md.eduOffice) || "교육청") : (c.schoolName || "학교");
+  addSheet("요청 자료", [
+    [`고(故) ${c.deceasedName || ""} 선생님 관련 자료 ${sec === "office" ? "제공·조치" : "보존·제공"} 요청 목록 — ${who}`],
+    [`작성일 ${evToday()} · 전자 기록(온라인)은 보관 기간이 지나면 자동 삭제될 수 있으니 «즉시 보존» 자료부터 보존해 주십시오.`],
+    [],
+    ["번호", "요청 자료", "범위·기간", "구분", "보존"],
+    ...rows.map((r, i) => [i + 1, r.title, r.detail, L.channels[r.channel] || "", r.urgency === "now" ? "즉시 보존" : ""]),
+  ], [6, 48, 56, 10, 10]);
+  XLSX.writeFile(wb, `자료요청목록_${sec === "office" ? "교육청" : "학교"}_${c.caseNo || c.id}_${stamp}.xlsx`);
+}
+
+/* ── 자료 보존·제공 요청서 초안 (새 창 · 글자 바로 고침 · 인쇄/PDF) ── */
+function evOpenLetter(kind) {
+  if (!evData || !(evData.rows || []).length) { toast("먼저 [조건 확인하고 분석]을 실행하세요", "error"); return; }
+  const c = evData.case || {};
+  const letter = evData.letter || {};
+  const org = letter.org || {};
+  const md = letter.mandate || null;
+  const sec = kind === "office" ? "office" : "school";
+  const rows = evExternalRows(sec);
+  if (!rows.length) { toast("요청할 항목이 없습니다(모두 확보했거나 해당 없음)", "error"); return; }
+  const E = s => escapeHtml(s == null ? "" : String(s));
+  const today = evToday();
+  const replyBy = new Date(Date.parse(today + "T00:00:00Z") + 10 * 86400000).toISOString().slice(0, 10);
+  const dname = c.deceasedName || "○○○";
+  const recipient = sec === "office" ? `${(md && md.eduOffice) || "○○교육청"} 교육감` : `${c.schoolName || "○○학교"}장`;
+  const who = `${c.schoolName || "○○학교"} ${c.position || "교사"}`;
+  const died = c.deceasedAt ? c.deceasedAt.replace(/-/g, ". ") + "." : "○○○○. ○○. ○○.";
+  const repName = (md && md.representativeName) || "(유족 대표 성명)";
+  const orgName = org.name || "사단법인 교사유가족협의회";
+  const staff = `${(md && md.staffName) || "(담당자)"} ${md && md.staffPhone ? evFmtPhone(md.staffPhone) : (org.phone || "(연락처)")}`;
+  const titleText = sec === "office" ? "자료 제공 및 조치 요청서" : "자료 보존 및 제공 요청서";
+  const para2 = md
+    ? `본 협의회는 고(故) ${E(dname)} 선생님(${E(who)}, ${E(died)} 사망)의 유족 대표 ${E(repName)} 님으로부터 순직 인정 청구에 필요한 자료의 보존·제공 요청과 관련 협의를 위임받았습니다(위임장 첨부).`
+    : `고(故) ${E(dname)} 선생님(${E(who)}, ${E(died)} 사망)의 유족은 순직 인정 청구를 준비하고 있습니다.`;
+  const para3 = sec === "office"
+    ? `순직 인정 청구에 필요한 아래 자료의 제공과 조치를 요청합니다. 교육청이 운영하는 업무메일·업무포털·메신저 서버 기록 등 전자 기록은 보관 기간이 지나면 삭제될 수 있으므로 «즉시 보존» 표시 항목부터 보존하여 주시고, 학교에도 자료 보존을 지시하여 주시기 바랍니다.`
+    : `순직 인정 청구에 필요한 아래 자료가 삭제·폐기·정리되지 않도록 즉시 보존 조치를 하여 주시고, 사본을 제공하여 주시기 바랍니다. 특히 CCTV 영상, 업무용 PC, 업무 메신저·업무포털·업무메일 계정, 학교 전화 녹음 등 전자 기록은 보관 기간이 지나면 자동으로 삭제될 수 있으므로 «즉시 보존» 표시 항목부터 보존하여 주시기 바랍니다.`;
+  const sign = md
+    ? `${E(orgName)} (대리인)<br>대표 ${E(org.representative || "(대표자)")} (인)${org.address ? "<br>" + E(org.address) : ""}`
+    : `유족 대표 ${E(repName)} (인)`;
+  const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>${titleText} — 고(故) ${E(dname)} 선생님</title>
+<style>
+body{font-family:'Noto Sans KR','Malgun Gothic','Apple SD Gothic Neo',sans-serif;color:#111;margin:0;background:#e2e8f0}
+.bar{position:sticky;top:0;z-index:2;background:#1e293b;color:#fff;padding:10px 16px;display:flex;gap:12px;align-items:center;font-size:13px;flex-wrap:wrap}
+.bar button{background:#fff;color:#1e293b;border:none;border-radius:6px;padding:6px 14px;font-weight:700;cursor:pointer;font-size:13px}
+.page{background:#fff;width:210mm;min-height:297mm;margin:16px auto;padding:22mm 20mm;box-sizing:border-box;font-size:11.5pt;line-height:1.75;box-shadow:0 2px 12px rgba(0,0,0,.12)}
+h1{text-align:center;font-size:19pt;margin:0 0 20px;letter-spacing:3px}
+table.meta{margin-bottom:12px} table.meta td{padding:2px 10px 2px 0;vertical-align:top} table.meta td:first-child{white-space:nowrap;font-weight:700}
+table.items{width:100%;border-collapse:collapse;margin:6px 0 14px;font-size:10pt;line-height:1.5}
+table.items th,table.items td{border:1px solid #555;padding:5px 6px;vertical-align:top}
+table.items th{background:#f1f5f9}
+p{margin:0 0 8px}
+.sign{margin-top:30px;text-align:right;line-height:2}
+[contenteditable]:focus{outline:2px dashed #93c5fd;outline-offset:6px}
+@media print{.bar{display:none} body{background:#fff} .page{margin:0;box-shadow:none;width:auto;min-height:auto;padding:14mm 16mm}}
+</style></head><body>
+<div class="bar">글자를 눌러 바로 고칠 수 있습니다. 다 고쳤으면 → <button onclick="window.print()">인쇄 · PDF로 저장</button><span>위임장 PDF(딥릴리프 «위임 계약» 탭)를 함께 붙여 보내세요. 이 창의 수정 내용은 저장되지 않습니다.</span></div>
+<div class="page" contenteditable="true" spellcheck="false">
+<h1>${titleText}</h1>
+<table class="meta">
+<tr><td>수신</td><td>${E(recipient)}</td></tr>
+<tr><td>참조</td><td>${sec === "office" ? "교원인사·감사·정보화 담당 부서" : "교감, 행정실장"}</td></tr>
+<tr><td>제목</td><td>고(故) ${E(dname)} 선생님 관련 ${sec === "office" ? "자료 제공 및 조치" : "자료 보존 및 제공"} 요청</td></tr>
+</table>
+<p>1. 귀 기관의 노고에 감사드립니다.</p>
+<p>2. ${para2}</p>
+<p>3. ${para3}</p>
+<p>4. 요청 ${sec === "office" ? "자료·조치" : "자료"}</p>
+<table class="items"><thead><tr><th style="width:7%">번호</th><th>요청 ${sec === "office" ? "자료·조치" : "자료"}</th><th style="width:40%">범위·기간</th><th style="width:11%">보존</th></tr></thead><tbody>
+${rows.map((r, i) => `<tr><td style="text-align:center">${i + 1}</td><td>${E(r.title)}</td><td>${E(r.detail)}</td><td style="text-align:center">${r.urgency === "now" ? "즉시 보존" : ""}</td></tr>`).join("")}
+</tbody></table>
+<p>5. 근거: 「공공기관의 정보공개에 관한 법률」 제11조(청구를 받은 날부터 10일 이내 공개 여부 결정)와 제14조(부분 공개). 사망한 사람에 관한 정보는 「개인정보 보호법」상 개인정보(살아 있는 개인에 관한 정보)에 해당하지 않으며, 다른 사람의 개인정보가 들어 있는 부분은 가리고 제공하여 주시기 바랍니다.</p>
+<p>6. 회신: 보존 조치 결과는 즉시, 자료 제공 여부는 ${E(replyBy.replace(/-/g, ". "))}.까지 아래 담당자에게 알려 주시기 바랍니다.</p>
+<p>7. 담당: ${E(staff)}</p>
+<p style="margin-top:14px">붙임 ${md ? "1. 위임장 1부.&nbsp; 2. 가족관계증명서 1부.&nbsp; 끝." : "1. 가족관계증명서 1부.&nbsp; 끝."}</p>
+<div class="sign">${E(today.replace(/-/g, ". "))}.<br>${sign}</div>
+</div></body></html>`;
+  const w = window.open("", "_blank");
+  if (!w) { toast("새 창이 막혀 있습니다. 브라우저에서 팝업을 허용해 주세요", "error"); return; }
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
 }
