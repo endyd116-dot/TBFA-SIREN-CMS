@@ -4819,7 +4819,7 @@ p{margin:0 0 8px}
 <h1>${titleText}</h1>
 <table class="meta">
 <tr><td>수신</td><td>${E(recipient)}</td></tr>
-<tr><td>참조</td><td>${sec === "office" ? "교원인사·감사·정보화 담당 부서" : "교감, 행정실장"}</td></tr>
+<tr><td>참조</td><td>${sec === "office" ? "교원인사·감사·정보화 담당 부서" : "행정실장(자료 보존 담당)"}</td></tr>
 <tr><td>제목</td><td>고(故) ${E(dname)} 선생님 관련 ${sec === "office" ? "자료 제공 및 조치" : "자료 보존 및 제공"} 요청</td></tr>
 </table>
 <p>1. 귀 기관의 노고에 감사드립니다.</p>
