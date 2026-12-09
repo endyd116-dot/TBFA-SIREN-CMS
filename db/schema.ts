@@ -4330,6 +4330,8 @@ export const martyrdomCases = pgTable("martyrdom_cases", {
   createdBy: integer("created_by").references(() => members.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  schoolType: varchar("school_type", { length: 10 }),   // 2026-12-09 ① 필요 자료: public|national|private (migrate-martyrdom-evidence 적용 완료)
+  deathType: varchar("death_type", { length: 12 }),     // 2026-12-09 ① 필요 자료: suicide|disease|accident|other
 }, (t) => ({
   caseNoIdx: index("martyrdom_cases_case_no_idx").on(t.caseNo),
   kindIdx: index("martyrdom_cases_kind_idx").on(t.caseKind),
@@ -5792,3 +5794,76 @@ export const martyrdomMandateTemplates = pgTable("martyrdom_mandate_templates", 
   kindIdx: index("martyrdom_mandate_templates_kind_idx").on(t.kind, t.isActive),
 }));
 /* === 유가족 대리 위임 계약 끝 === */
+
+/* === 딥릴리프 «① 필요 자료» === (2026-12-09) 마이그: migrate-martyrdom-evidence (적용 완료·파일 삭제)
+   순직 모듈 코드는 raw SQL로 접근(lib/martyrdom-evidence.ts) — 아래 정의는 타입·문서·drizzle-kit 정합용.
+   martyrdom_cases에 추가된 칸 school_type·death_type은 위 martyrdomCases 정의에 함께 기록했다(DB와 정의 일치 —
+   정의에 없으면 drizzle-kit push가 칸을 지우려 할 수 있음). 읽고 쓰기는 raw SQL. */
+export const martyrdomEvidenceCatalog = pgTable("martyrdom_evidence_catalog", {
+  id: serial("id").primaryKey(),
+  code: varchar("code", { length: 40 }).notNull().unique(),
+  section: varchar("section", { length: 10 }).notNull(),          // first|school|office|family|issue|guide
+  title: varchar("title", { length: 300 }).notNull(),
+  detail: text("detail"),
+  channel: varchar("channel", { length: 8 }),                     // online|offline|both
+  urgency: varchar("urgency", { length: 8 }),                     // now|weeks2|claim
+  importance: varchar("importance", { length: 10 }),              // required|key|support
+  proves: text("proves"),
+  howTo: text("how_to"),
+  legalRef: varchar("legal_ref", { length: 300 }),
+  actor: varchar("actor", { length: 200 }),
+  whyNow: text("why_now"),
+  refs: jsonb("refs").notNull().default(sql`'[]'::jsonb`),
+  roles: jsonb("roles").notNull().default(sql`'[]'::jsonb`),
+  deathTypes: jsonb("death_types").notNull().default(sql`'[]'::jsonb`),
+  schoolTypes: jsonb("school_types").notNull().default(sql`'[]'::jsonb`),
+  deadlineDays: integer("deadline_days"),
+  lookbackDays: integer("lookback_days"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  active: boolean("active").notNull().default(true),
+  origin: varchar("origin", { length: 10 }).notNull().default("seed"),   // seed|admin
+  updatedBy: integer("updated_by").references(() => members.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", tz).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", tz).notNull().defaultNow(),
+}, (t) => ({
+  sectionIdx: index("martyrdom_evidence_catalog_section_idx").on(t.section, t.active),
+}));
+export type MartyrdomEvidenceCatalogItem = typeof martyrdomEvidenceCatalog.$inferSelect;
+
+export const martyrdomCaseEvidence = pgTable("martyrdom_case_evidence", {
+  id: serial("id").primaryKey(),
+  caseId: integer("case_id").notNull().references(() => martyrdomCases.id, { onDelete: "cascade" }),
+  section: varchar("section", { length: 10 }).notNull(),
+  seq: integer("seq").notNull().default(0),
+  catalogCode: varchar("catalog_code", { length: 40 }),
+  origin: varchar("origin", { length: 10 }).notNull().default("catalog"),   // catalog|ai|manual
+  title: varchar("title", { length: 300 }).notNull(),
+  detail: text("detail"),
+  channel: varchar("channel", { length: 8 }),
+  urgency: varchar("urgency", { length: 8 }),
+  importance: varchar("importance", { length: 10 }),
+  proves: text("proves"),
+  howTo: text("how_to"),
+  legalRef: varchar("legal_ref", { length: 300 }),
+  actor: varchar("actor", { length: 200 }),
+  whyNow: text("why_now"),
+  caseNote: text("case_note"),
+  refs: jsonb("refs").notNull().default(sql`'[]'::jsonb`),
+  applicable: boolean("applicable").notNull().default(true),
+  applicableManual: boolean("applicable_manual").notNull().default(false),
+  status: varchar("status", { length: 12 }).notNull().default("none"),
+  requestedAt: date("requested_at"),
+  dueDate: date("due_date"),
+  answer: text("answer"),
+  memo: text("memo"),
+  docIds: jsonb("doc_ids").notNull().default(sql`'[]'::jsonb`),
+  editedAt: timestamp("edited_at", tz),
+  updatedBy: integer("updated_by").references(() => members.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", tz).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", tz).notNull().defaultNow(),
+}, (t) => ({
+  caseIdx: index("martyrdom_case_evidence_case_idx").on(t.caseId, t.section, t.seq),
+  codeUq: uniqueIndex("martyrdom_case_evidence_code_uq").on(t.caseId, t.catalogCode).where(sql`catalog_code IS NOT NULL`),
+}));
+export type MartyrdomCaseEvidenceRow = typeof martyrdomCaseEvidence.$inferSelect;
+/* === 딥릴리프 «① 필요 자료» 끝 === */

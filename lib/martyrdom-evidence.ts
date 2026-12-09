@@ -11,7 +11,8 @@
  *  3. 화면은 getEvidencePlan으로 구역별(먼저 할 일·학교·교육청·유족·확인할 쟁점·안내) 표를 그린다.
  *
  * 표: martyrdom_evidence_catalog(기준표) · martyrdom_case_evidence(사건별 행) · martyrdom_cases.school_type/death_type
- * 마이그: migrate-martyrdom-evidence (표가 없으면 needsMigration 안내)
+ * 마이그: migrate-martyrdom-evidence (2026-12-09 Swain 실행·기준표 160개 시드 → 파일 삭제, 정의는 db/schema.ts 끝)
+ * 기준표 기본 항목을 고친 뒤에는 화면 [기준표 관리] › [빠진 기본 항목 넣기]가 없는 코드만 넣는다(seedCatalog).
  */
 import { db } from "../db";
 import { sql } from "drizzle-orm";
@@ -25,7 +26,7 @@ export function isMissingEvidenceTable(err: any): boolean {
   if (err?.code === "42P01" || err?.code === "42703") return /martyrdom_evidence_catalog|martyrdom_case_evidence|school_type|death_type/i.test(m) || err?.code === "42P01";
   return /(martyrdom_evidence_catalog|martyrdom_case_evidence).*does not exist|column "(school_type|death_type)" .*does not exist/i.test(m);
 }
-export const NEEDS_MIGRATION_MSG = "필요 자료 표가 아직 없습니다. 표 만들기 주소(migrate-martyrdom-evidence)를 한 번 눌러 주세요";
+export const NEEDS_MIGRATION_MSG = "필요 자료 저장 표를 찾지 못했습니다. 개발 담당에게 알려 주세요 (표 2개: martyrdom_evidence_catalog·martyrdom_case_evidence)";
 
 const SECTIONS_ROW: C.EvSection[] = ["first", "school", "office", "family", "issue"];
 const SECTION_RANK: Record<string, number> = { first: 0, school: 1, office: 2, family: 3, issue: 4, guide: 5 };
@@ -328,11 +329,12 @@ function buildPrompt(caseRow: any, profile: EvProfile, base: any[], baseIssues: 
   const system = `당신은 교사 순직 인정 청구를 돕는 자료 확보 전문가입니다. 협의회 기준표에서 이 사건 조건(직무·사망 유형·학교 구분)에 맞게 뽑은 [기준 항목]을 사건 자료에 맞게 구체화합니다.
 원칙:
 - 기준 항목은 하나도 지우지 않습니다. 이 사건에 해당하지 않는 것이 분명할 때만 applicable:false로 하고 caseNote에 이유를 씁니다(애매하면 true).
-- detail: 학교·교육청에 그대로 보낼 수 있는 중립적인 표현으로 범위·기간·대상만 구체화합니다(예: "2025년 3월 2일~2026년 11월 16일, 보건실 앞·교무실 앞"). 사람 이름·의심 정황·평가하는 말은 쓰지 않습니다. 구체화할 것이 없으면 빈 문자열.
+- detail: 학교·교육청에 그대로 보낼 수 있는 중립적인 표현으로 범위·기간·대상만 구체화합니다(예: "2025년 3월 2일~2026년 11월 16일, 보건실 앞·교무실 앞"). 사람 이름, 특정인을 겨냥하는 말(예: "교감과 고인 간"), 의심 정황, 평가하는 말은 쓰지 않습니다(예: "고인이 주고받은 업무 메신저 대화 전체"). 구체화할 것이 없으면 빈 문자열.
+- 보관 기간이 짧아 곧 지워지는 자료(CCTV·전화 녹음·출입 기록·통신 기록)의 detail은 아직 남아 있을 수 있는 기간(사망 직전 근무 주간, 사망 당일 등)을 먼저 적습니다. 이미 지워졌을 가능성이 큰 옛 날짜만 적지 않습니다(옛 사건 날짜는 caseNote에 «이미 지났을 수 있음»과 함께).
 - caseNote: 내부용. 이 사건에서 이 자료가 왜 중요한지 1~2문장(사건 정황·날짜·관련 기록 반영). 필수·중요 항목은 꼭 쓰고, 참고 항목은 할 말이 있을 때만 씁니다.
 - haveDocIds: [업로드 자료] 가운데 이 항목을 이미 채운 자료 번호(확실할 때만).
-- extra: 기준표에 없지만 이 사건에 꼭 필요한 자료나 할 일(최대 12개). section은 first(먼저 할 일)|school|office|family. key는 "X1","X2"…
-- issues: [기준 쟁점]을 이 사건에 맞게 다듬고(code 유지), 이 사건 고유의 쟁점을 더합니다(code 빈 문자열, 최대 8개). refCodes에는 답이 있는 자료의 code(기준 항목 code 또는 extra의 key).
+- extra: [기준 항목]에 없는 자료나 할 일만(최대 12개). 기준 항목과 같은 자료(예: 사망진단서·경찰 기록·진료 기록·녹음 녹취록)는 extra로 만들지 말고 그 기준 항목의 detail·caseNote에 반영합니다. section은 first(먼저 할 일)|school|office|family. key는 "X1","X2"…
+- issues: [기준 쟁점]은 code를 유지하고, 질문의 요지는 그대로 둔 채 이 사건의 날짜·사실만 넣어 구체화합니다(다른 질문으로 바꾸지 않습니다 — 예: "휴직이 일반 질병휴직이었나, 공무상 요양 승인이었나?"는 그 양자택일을 남깁니다). 이 사건 고유의 쟁점은 code 빈 문자열로 더합니다(최대 8개). refCodes에는 답이 있는 자료의 code(기준 항목 code 또는 extra의 key).
 - summary: 이 사건 자료 확보 전략 3~5문장(가장 급한 것, 가장 비어 있는 시기, 다툴 쟁점).
 - 날짜·사실은 사건 자료에 있는 것만 씁니다. 지어내지 않습니다. 법령 조문 번호를 새로 만들지 않습니다.
 - 한국어. JSON만.

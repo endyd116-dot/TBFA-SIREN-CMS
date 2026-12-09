@@ -143,6 +143,8 @@ async function main() {
   await launch();
   await cdp.send('Page.navigate', { url: `${BASE}/admin-martyrdom.html` });
   await waitFor('typeof selectCase === "function" && typeof loadEvidence === "function"', 30000, '딥릴리프 화면 준비');
+  /* 처음 화면(사건 목록·현황 대시보드)이 다 그려진 뒤에 사건을 고른다 — 사람이 누르는 순서와 같게 */
+  await waitFor('!!document.querySelector(".case-item") && !document.querySelector("#detailPane .list-loading")', 30000, '처음 화면(목록·현황)');
   await evalJs(`selectCase(${state.caseId})`);
   await waitFor('!!document.getElementById("tab-evidence")', 20000, '사건 화면');
   const tabLabel = await evalJs('document.getElementById("tab-evidence").textContent.trim()');

@@ -2781,9 +2781,12 @@ async function showDashboard() {
   pane.innerHTML = '<div class="list-loading">현황 불러오는 중…</div>';
   try {
     const d = await apiDashboard();
+    /* 현황을 받아 오는 사이 사건을 눌렀으면 그 사건 화면을 덮어쓰지 않는다(2026-12-09 — 페이지를 열자마자 사건을 누를 때) */
+    if (currentCaseId) return;
     if (!d || !d.ok) { pane.innerHTML = '<div class="empty-detail"><div class="empty-icon"></div><div>현황을 불러오지 못했습니다</div></div>'; return; }
     renderDashboard(d, pane);
   } catch (e) {
+    if (currentCaseId) return;
     if (e.message !== "auth") pane.innerHTML = '<div class="empty-detail"><div class="empty-icon"></div><div>현황을 불러오지 못했습니다</div></div>';
   }
 }
@@ -3365,7 +3368,7 @@ function setKindToggle(kind) {
 document.addEventListener("DOMContentLoaded", async () => {
   await detectRole();   // 권한(super_admin·admin·operator) 확정 후 첫 렌더 — 발간 탭·버튼 노출 정합(레이스 방지)
   loadCases();
-  showDashboard();      // 랜딩: G3 현황 대시보드
+  if (!currentCaseId) showDashboard();      // 랜딩: G3 현황 대시보드 (권한 확인 중에 이미 사건을 눌렀으면 그 사건 유지)
 });
 
 /* ══ R43 딥릴리프 데이터 축적 하이브리드 — 외부 자료(AI 수집·운영자 검토·승급) ══════════ */
@@ -4121,9 +4124,7 @@ async function loadEvidence(opts) {
     const r = await apiFetch(`/api/admin-martyrdom-evidence?caseId=${caseAt}`);
     if (Number(caseAt) !== Number(currentCaseId)) return;   // 그사이 다른 사건으로 바뀜
     if (!r.ok) {
-      const nm = r.needsMigration || (r.data && r.data.needsMigration);
-      area.innerHTML = `<div class="alert-banner">${escapeHtml(r.error || "필요 자료를 불러오지 못했습니다")}</div>` +
-        (nm ? `<p class="ev-h-desc" style="margin-top:8px">관리자로 로그인한 상태에서 주소창에 <b>https://tbfa.co.kr/api/migrate-martyrdom-evidence?run=1</b> 을 한 번 열면 표가 만들어집니다.</p>` : "");
+      area.innerHTML = `<div class="alert-banner">${escapeHtml(r.error || "필요 자료를 불러오지 못했습니다")}</div>`;
       return;
     }
     evData = evUnwrap(r);
@@ -4176,7 +4177,9 @@ function renderEvidence() {
       <span class="ev-chip">${escapeHtml(p.deathType ? (L.deathTypes[p.deathType] || p.deathType) : "사망 유형 미정")}</span>
       <span class="ev-chip">${escapeHtml(p.schoolType ? (L.schoolTypes[p.schoolType] || p.schoolType) : "학교 구분 미정")}</span>
       <span class="m-muted">직위: ${escapeHtml((evData.case && evData.case.position) || "-")}</span>
-      ${plan.status === "processing" ? "" : `<button class="btn-xs ${hasRows ? "" : "btn-warn"}" onclick="evOpenProfile()">${hasRows ? "조건 바꾸기·다시 분석" : "조건 확인하고 분석"}</button>`}
+      ${plan.status === "processing" ? "" : (plan.status === "none"
+        ? `<button class="btn-xs btn-warn" onclick="evOpenProfile()">조건 확인하고 분석</button>`
+        : `<button class="btn-xs" onclick="evOpenProfile()">조건 바꾸기·다시 분석</button>`)}
     </div>`;
 
   let state = "";
@@ -4189,7 +4192,7 @@ function renderEvidence() {
     const c = plan.counts || {};
     let done = 0, total = 0;
     ["first", "school", "office", "family"].forEach(s => { const x = evCounts(s); done += x.done; total += x.total; });
-    state += `<div class="ev-status-line">마지막 분석 ${plan.createdAt ? mFmtDT(plan.createdAt) : "-"} · 항목 ${c.total != null ? c.total : (evData.rows || []).length}개`
+    state += `<div class="ev-status-line">${plan.status === "none" ? "아직 분석 전(직접 추가한 항목만)" : "마지막 분석 " + (plan.createdAt ? mFmtDT(plan.createdAt) : "-")} · 항목 ${c.total != null ? c.total : (evData.rows || []).length}개`
       + (c.catalog != null ? ` (기준표 ${c.catalog} · AI 추가 ${c.ai || 0} · 직접 추가 ${c.manual || 0}, AI 맞춤 ${c.aiTailored || 0})` : "")
       + ` · <b>진행 ${done}/${total}</b> (확보·완료)</div>`;
     if (plan.aiOk === false) state += `<div class="alert-banner" style="margin-bottom:10px">AI 맞춤이 실패해 기준표 항목만 보여 줍니다. 잠시 뒤 [조건 바꾸기·다시 분석]을 눌러 보세요.${plan.aiError ? " (" + escapeHtml(plan.aiError) + ")" : ""}</div>`;
